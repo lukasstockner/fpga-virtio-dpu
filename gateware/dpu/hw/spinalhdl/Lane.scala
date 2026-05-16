@@ -32,6 +32,8 @@ case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, t
     val tx_clock_source = out port GTYClockSource()
 
     // TX data bus
+    // NOTE: Bit ordering is LSB-first, as in 802.3.
+    // Bits 0 and 1 are the header, 2 to 65 are data.
     val tx = slave Stream(Block())
 
     // RX data bus

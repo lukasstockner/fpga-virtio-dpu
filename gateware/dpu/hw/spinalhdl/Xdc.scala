@@ -3,9 +3,140 @@ package loopback
 import spinal.core._
 import spinal.core.ClockDomain.FixedFrequency
 import spinal.lib.eda.{TimingExtractor, TimingExtractorListener}
+import spinal.lib.AnalysisUtils
+import spinal.core.internals.{AssertStatement, AssignmentStatement, BaseNode, Statement, SwitchStatement, WhenStatement}
 
 import java.io.{File, PrintWriter}
 import scala.language.postfixOps
+import scala.collection.mutable
+
+object TimingExtractorCustom {
+  def apply[C <: Component](report : SpinalReport[C], listener : TimingExtractorListener): Unit = apply(report.toplevel, listener)
+  def apply(top : Component, listener : TimingExtractorListener): Unit = {
+    val cds = mutable.LinkedHashSet[ClockDomain]()
+    val clks = mutable.LinkedHashMap[Bool, mutable.LinkedHashSet[ClockDomain]]()
+    top.walkComponents{ c =>
+      c.dslBody.walkStatements{ s =>
+        clockDomainOptionOf(s) match {
+          case Some(cd) => cds += cd //clks.getOrElseUpdate(cd.clock, mutable.LinkedHashSet[ClockDomain]()) += cd
+          case None =>
+        }
+      }
+    }
+    for(cd <- cds){
+      val clock = AnalysisUtils.solveCombDriver(cd.clock)
+      clks.getOrElseUpdate(clock, mutable.LinkedHashSet[ClockDomain]()) += cd
+    }
+    for((clock, cds) <- clks){
+      val frequencies = mutable.LinkedHashSet[ClockDomain.ClockFrequency]()
+      frequencies ++= cds.map(_.frequency)
+      if(frequencies.size > 1) {
+        val filtred = frequencies.filter(!_.isInstanceOf[ClockDomain.UnknownFrequency])
+        frequencies.clear(); frequencies ++= filtred
+      }
+      assert(frequencies.size == 1)
+      listener.writeClock(clock, frequencies.head)
+    }
+    top.walkComponents(cc => cc.dslBody.walkStatements{
+      case s: SpinalTagReady => s.foreachTag{
+        case tag: crossClockFalsePath =>
+          crossClockFalsePath(s, tag, listener)
+        case tag: crossClockMaxDelay =>
+          crossClockMaxDelay(s, tag, listener)
+        case _ =>
+      }
+      case _ =>
+    })
+    top.getAllIo.foreach {
+      // TODO: need a separate tag (ClockInputDelayTag?):
+      //  - find tag on any wire
+      //  - verify that it comes directly from input port
+      //  - write input delay for the input port with this tag
+      case bt if bt.isInput => listener.writeInputDelay(bt)
+      case bt if bt.isOutput => listener.writeOutputDelay(bt)
+    }
+    listener.close()
+  }
+
+  def clockDomainOf(that : Any) : ClockDomain = that match{
+    case bt : BaseType if bt.isReg => bt.clockDomain
+    case bt : BaseType if bt.isComb => bt.getTag(classOf[ClockDomainTag]) match {
+      case Some(tag) => tag.clockDomain
+    }
+    case p : MemReadSync => p.clockDomain
+  }
+  def clockDomainOptionOf(that : Any) : Option[ClockDomain] = that match{
+    case s : AssignmentStatement => None
+    case bt : BaseType if bt.isReg => Some(bt.clockDomain)
+    case bt : BaseType if bt.isComb => bt.getTag(classOf[ClockDomainTag]) match {
+      case Some(tag) => Some(tag.clockDomain)
+      case _ => None
+    }
+    case bt : BaseType => None
+    case s : WhenStatement => None
+    case s : SwitchStatement => None
+    case s : Mem[_] => None
+    case p : MemReadSync => Some(p.clockDomain)
+    case p : MemReadWrite => Some(p.clockDomain)
+    case p : MemWrite => Some(p.clockDomain)
+    case p : AssertStatement => Some(p.clockDomain)
+  }
+
+  def isCrossClock(target : Statement, source : Any): Boolean = {
+    target match {
+        // https://github.com/spinalhdl/spinalhdl/issues/1782
+        case p: MemReadSync => false
+        case _ => {
+            val cdTarget = clockDomainOf(target)
+            val cdSource = clockDomainOf(source)
+            if(cdTarget == null || cdSource == null) return true
+            !ClockDomain.areSynchronous(cdTarget, cdSource)
+        }
+    }
+  }
+
+  def crossClockMaxDelay(target: Statement, tag: crossClockMaxDelay, listener : TimingExtractorListener): Unit = {
+    val sources = mutable.LinkedHashSet[Any]()
+    target match {
+      case target : BaseType => AnalysisUtils.seekNonCombDrivers (target) (sources.add)
+      case target : MemReadSync => {
+        AnalysisUtils.seekNonCombDrivers (target) (sources.add)
+      }
+    }
+
+    if (sources.isEmpty) println(
+      s"""
+        |!!! No valid source found for $target
+        |    while writing a max delay constraint, skipping.  If the target does not have
+        |    a non-combinatorial driver in the netlist (register or memory), you need to
+        |    mark the driver with a ClockDomainTag.""".stripMargin)
+    for(source <- sources; if isCrossClock(target, source)) listener.writeMaxDelay(target, source, tag)
+  }
+
+  def crossClockFalsePath(target: Statement, falsePathTag: crossClockFalsePath, listener : TimingExtractorListener): Unit = {
+    listener.writeFalsePath(target, falsePathTag)
+//    val resetIsDriver = falsePathTag.destType == TimingEndpointType.RESET
+//
+//    var sources = mutable.LinkedHashSet[Any]()
+//    target match {
+//      case target : BaseType => {
+//        falsePathTag.destType match {
+//          case TimingEndpointType.DATA => AnalysisUtils.seekNonCombDrivers(target) (sources.add)
+//          case TimingEndpointType.RESET => {
+//            assert(target.isReg)
+//            if(target.hasInit) {
+//              if (target.clockDomain.reset != null) AnalysisUtils.seekNonCombDriversFromSelf(target.clockDomain.reset)(sources.add)
+//              if (target.clockDomain.softReset != null) AnalysisUtils.seekNonCombDriversFromSelf(target.clockDomain.softReset)(sources.add)
+//            }
+//          }
+//        }
+//      }
+//    }
+
+//    if(sources.isEmpty) println(s"??? no source found for $target while writeFalsePath")
+//    for(source <- sources; if isCrossClock(target, source)) listener.writeFalsePath(target, source, falsePathTag)
+  }
+}
 
 class TimingExtractorXdcCustom extends TimingExtractorListener {
   val component = GlobalData.get.phaseContext.topLevel.definitionName
@@ -71,7 +202,8 @@ $sourceLocator|set_false_path$quiet$sourceOption -to [get_pins "${pathOf(target)
     writer.write(
       s"""
          |# Max delay path: $source -> $target
-$sourceClockLocator|${findClockPeriod(target, "dst_clk_period")}
+$sourceClockLocator
+         |${findClockPeriod(target, "dst_clk_period")}
          |set src  [get_cells "${pathOf(source)}_reg*"]
          |set dest [get_pins  "${pathOf(target)}_reg*/D"]
          |set_max_delay -from $$src -to $$dest [$maxDelay] -datapath_only

@@ -55,14 +55,14 @@ case class Top() extends Component {
 
     val statusLocked = Bits(4 bits)
     val statusAligned = Bits(4 bits)
-    val statusRx = List(RXStatus(), RXStatus(), RXStatus(), RXStatus())
-    val configIdlePattern = List(Reg(Bits(4 bits)), Reg(Bits(4 bits)), Reg(Bits(4 bits)), Reg(Bits(4 bits)))
+    val statusRx = RXStatus()
     val statusLockedFor = List(Reg(UInt(48 bits)), Reg(UInt(48 bits)), Reg(UInt(48 bits)), Reg(UInt(48 bits)))
     val statusAlignedFor = List(Reg(UInt(48 bits)), Reg(UInt(48 bits)), Reg(UInt(48 bits)), Reg(UInt(48 bits)))
-    val statusAlignedLane = List(Reg(UInt(2 bits)), Reg(UInt(2 bits)), Reg(UInt(2 bits)), Reg(UInt(2 bits)))
 
     val rxClockGens = List(GTYClockGen(), GTYClockGen(), GTYClockGen(), GTYClockGen())
     val rxClockDomains = List(rxClockGens(0).makeClockDomain(), rxClockGens(1).makeClockDomain(), rxClockGens(2).makeClockDomain(), rxClockGens(3).makeClockDomain())
+
+    val txMarkers = List(0xB8896F477690L, 0x193B0FE6C4F0L, 0x649A3A9B65C5L, 0xC2865D3D79A2L)
 
     val lanes = List(
       Lane("LaneA", "gty_qsfp_a", rxClockDomains(0), txClockDomain),
@@ -70,7 +70,7 @@ case class Top() extends Component {
       Lane("LaneC", "gty_qsfp_c", rxClockDomains(2), txClockDomain),
       Lane("LaneD", "gty_qsfp_d", rxClockDomains(3), txClockDomain)
     )
-    for (i <- 0 to 3) {
+    val laneAreas = (0 to 3).map(i => new Area {
       val lane = lanes(i)
       if (i == 0) {
         // Generate TX logic clock from lane A
@@ -86,19 +86,14 @@ case class Top() extends Component {
       lane.io.qpll := gtyCommon.io.qpll0
 
       val tx = new ClockingArea(txClockDomain) {
-        val gen = IdleTransmitter()
+        val gen = IdleTransmitter(txMarkers(i))
         gen.io.stream >> lane.io.tx
-        gen.io.config_idle_pattern := BufferCC.withTag(configIdlePattern(i))
       }
 
       val rx = new ClockingArea(rxClockDomains(i)) {
         // Alignment locking
-        val alignLock = AlignmentLock()
+        val alignLock = AlignmentLock(16383)
         alignLock.io.raw << lane.io.rx
-
-        // Block counting
-        val status = RXDetector()
-        status.io.stream << alignLock.io.aligned
 
         val lockedFor = Reg(UInt(48 bits))
         when (lane.io.rx.valid) {
@@ -108,7 +103,7 @@ case class Top() extends Component {
         }
 
         val alignedFor = Reg(UInt(48 bits))
-        when (alignLock.io.locked) {
+        when (alignLock.io.aligned.locked) {
           alignedFor := alignedFor + 1
         } otherwise {
           alignedFor := 0
@@ -117,22 +112,36 @@ case class Top() extends Component {
         val locked = RegNext(lane.io.rx.valid)
       }
 
-      statusAlignedLane(i) := BufferCC.withTag(rx.alignLock.io.lane)
       statusAlignedFor(i) := BufferCC.withTag(rx.alignedFor)
-      statusAligned(i) := BufferCC.withTag(rx.alignLock.io.locked)
+      statusAligned(i) := BufferCC.withTag(rx.alignLock.io.aligned.locked)
 
       statusLockedFor(i) := BufferCC.withTag(rx.lockedFor)
       statusLocked(i) := BufferCC.withTag(rx.locked)
 
-      statusRx(i) := BufferCC.withTag(rx.status.io.status)
-
       io.leds(i) := rx.locked
-      io.leds(4+i) := rx.alignLock.io.locked
+    })
+
+    val rx = new ClockingArea(txClockDomain) {
+      val aligner = Aligner(rxClockDomains)
+      for ((lane, area) <- aligner.io.lanes.zip(laneAreas)) {
+        lane := area.rx.alignLock.io.aligned
+      }
+      io.leds(4) := aligner.io.locked
+      io.leds(5) := aligner.io.aligned.valid
+      io.leds(7) := aligner.io.overflow
+
+      val resetArea = new ResetArea(!aligner.io.locked, true) {
+        val status = WideRxDetector()
+        status.io.aligned << aligner.io.aligned
+      }
     }
+    statusRx := BufferCC.withTag(rx.resetArea.status.io.status)
+
+    io.leds(6) := False
 
     val vio = VIO()
-    vio.io.probe_in0 := (statusAlignedLane(3)(0) ## statusAlignedLane(2)(0) ## statusAlignedLane(1)(0) ## statusAlignedLane(0)(0))
-    vio.io.probe_in1 := (statusAlignedLane(3)(1) ## statusAlignedLane(2)(1) ## statusAlignedLane(1)(1) ## statusAlignedLane(0)(1))
+    vio.io.probe_in0 := B"4'x0"
+    vio.io.probe_in1 := B"4'x0"
     vio.io.probe_in2 := statusLocked
     vio.io.probe_in3 := statusAligned
     vio.io.probe_in4 := statusLockedFor(0)
@@ -143,14 +152,10 @@ case class Top() extends Component {
     vio.io.probe_in9 := statusAlignedFor(1)
     vio.io.probe_in10 := statusAlignedFor(2)
     vio.io.probe_in11 := statusAlignedFor(3)
-    vio.io.probe_in12 := statusRx(0).asBits
-    vio.io.probe_in13 := statusRx(1).asBits
-    vio.io.probe_in14 := statusRx(2).asBits
-    vio.io.probe_in15 := statusRx(3).asBits
-    configIdlePattern(0) := vio.io.probe_out1
-    configIdlePattern(1) := vio.io.probe_out2
-    configIdlePattern(2) := vio.io.probe_out3
-    configIdlePattern(3) := vio.io.probe_out4
+    vio.io.probe_in12 := statusRx.asBits
+    vio.io.probe_in13 := B"36'x0"
+    vio.io.probe_in14 := B"36'x0"
+    vio.io.probe_in15 := B"36'x0"
     resetVio := vio.io.probe_out0
   }
 
@@ -164,7 +169,7 @@ object TopVerilog extends App {
 
   val report = config.generateVerilog(Top())
   val extractor = new TimingExtractorXdcCustom
-  TimingExtractor(report, extractor)
+  TimingExtractorCustom(report, extractor)
   extractor.close()
 }
 
