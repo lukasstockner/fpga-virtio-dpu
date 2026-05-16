@@ -13,10 +13,6 @@ case class BlockLock() extends Component {
     val header = in port Bits(2 bits)
     val do_slip = out port Bool()
     val locked = out port Bool()
-
-    val status_lock = out port Bool()
-    val status_locked_for = out port UInt(48 bits)
-    val status_unlocked_for = out port UInt(48 bits)
   }
 
   // We start with no lock
@@ -25,15 +21,6 @@ case class BlockLock() extends Component {
 
   val doSlip = Reg(Bool, False)
   io.do_slip := doSlip
-
-  val lockedFor = Reg(UInt(48 bits))
-  when (locked) {
-    lockedFor := lockedFor + 1
-  }
-  val unlockedFor = Reg(UInt(48 bits))
-  when (!locked) {
-    unlockedFor := unlockedFor + 1
-  }
 
   val fsm = new StateMachine {
     val numHeaders = Reg(UInt(7 bits))
@@ -49,8 +36,6 @@ case class BlockLock() extends Component {
       whenIsActive {
         locked := False
         doSlip := False
-        lockedFor := U(0)
-        unlockedFor := U(0)
         goto(stateResetCnt)
       }
     }
@@ -79,9 +64,6 @@ case class BlockLock() extends Component {
           // We counted enough headers.
           when (numInvalidHeaders === U(0)) {
             // No invalid headers, we have lock.
-            when (!locked) {
-              lockedFor := 0
-            }
             locked := True
           }
           // Start over with counting.
@@ -115,9 +97,6 @@ case class BlockLock() extends Component {
       // To do so, we assert do_slip for one cycle
       // and then wait 2 cycles to stabilize (unsure if needed).
       onEntry {
-        when (locked) {
-          unlockedFor := 0
-        }
         locked := False
         doSlip := True
       }
@@ -129,10 +108,6 @@ case class BlockLock() extends Component {
       }
     }
   }
-
-  io.status_lock := locked
-  io.status_locked_for := lockedFor
-  io.status_unlocked_for := unlockedFor
 
   noIoPrefix()
 }

@@ -53,14 +53,13 @@ case class Top() extends Component {
     // Synchronously drive reset
     resetButton := buttons(0)
 
-    val statusLockedFor = List(UInt(48 bits), UInt(48 bits), UInt(48 bits), UInt(48 bits))
-    val statusUnlockedFor = List(UInt(48 bits), UInt(48 bits), UInt(48 bits), UInt(48 bits))
     val statusLocked = Bits(4 bits)
-    val statusPowerGood = Bits(4 bits)
-    val statusRxRunning = Bits(4 bits)
-    val statusRxClkActive = Bits(4 bits)
+    val statusAligned = Bits(4 bits)
     val statusRx = List(RXStatus(), RXStatus(), RXStatus(), RXStatus())
     val configIdlePattern = List(Reg(Bits(4 bits)), Reg(Bits(4 bits)), Reg(Bits(4 bits)), Reg(Bits(4 bits)))
+    val statusLockedFor = List(Reg(UInt(48 bits)), Reg(UInt(48 bits)), Reg(UInt(48 bits)), Reg(UInt(48 bits)))
+    val statusAlignedFor = List(Reg(UInt(48 bits)), Reg(UInt(48 bits)), Reg(UInt(48 bits)), Reg(UInt(48 bits)))
+    val statusAlignedLane = List(Reg(UInt(2 bits)), Reg(UInt(2 bits)), Reg(UInt(2 bits)), Reg(UInt(2 bits)))
 
     val rxClockGens = List(GTYClockGen(), GTYClockGen(), GTYClockGen(), GTYClockGen())
     val rxClockDomains = List(rxClockGens(0).makeClockDomain(), rxClockGens(1).makeClockDomain(), rxClockGens(2).makeClockDomain(), rxClockGens(3).makeClockDomain())
@@ -86,36 +85,64 @@ case class Top() extends Component {
       io.qsfp_tx_n(i) := lane.io.gty_tx.n
       lane.io.qpll := gtyCommon.io.qpll0
 
-      lane.io.config_idle_pattern := configIdlePattern(i)
-      statusLockedFor(i) := lane.io.status_locked_for
-      statusUnlockedFor(i) := lane.io.status_unlocked_for
-      statusRx(i) := lane.io.status_rx
-      statusLocked(i) := lane.io.status_lock
-
-      io.leds(i) := lane.io.rx_block_lock
-      io.leds(4+i) := lane.io.status_rx.idle_block | lane.io.status_rx.lane_alignment.orR
-
-      statusPowerGood(i) := lane.io.status_power_good
-      statusRxClkActive(i) := BufferCC.withTag(rxClockGens(i).io.active)
-      val rxArea = new ClockingArea(rxClockDomains(i)) {
-        val running = RegNext(lane.io.rx_running)
+      val tx = new ClockingArea(txClockDomain) {
+        val gen = IdleTransmitter()
+        gen.io.stream >> lane.io.tx
+        gen.io.config_idle_pattern := BufferCC.withTag(configIdlePattern(i))
       }
-      statusRxRunning(i) := BufferCC.withTag(rxArea.running)
+
+      val rx = new ClockingArea(rxClockDomains(i)) {
+        // Alignment locking
+        val alignLock = AlignmentLock()
+        alignLock.io.raw << lane.io.rx
+
+        // Block counting
+        val status = RXDetector()
+        status.io.stream << alignLock.io.aligned
+
+        val lockedFor = Reg(UInt(48 bits))
+        when (lane.io.rx.valid) {
+          lockedFor := lockedFor + 1
+        } otherwise {
+          lockedFor := 0
+        }
+
+        val alignedFor = Reg(UInt(48 bits))
+        when (alignLock.io.locked) {
+          alignedFor := alignedFor + 1
+        } otherwise {
+          alignedFor := 0
+        }
+
+        val locked = RegNext(lane.io.rx.valid)
+      }
+
+      statusAlignedLane(i) := BufferCC.withTag(rx.alignLock.io.lane)
+      statusAlignedFor(i) := BufferCC.withTag(rx.alignedFor)
+      statusAligned(i) := BufferCC.withTag(rx.alignLock.io.locked)
+
+      statusLockedFor(i) := BufferCC.withTag(rx.lockedFor)
+      statusLocked(i) := BufferCC.withTag(rx.locked)
+
+      statusRx(i) := BufferCC.withTag(rx.status.io.status)
+
+      io.leds(i) := rx.locked
+      io.leds(4+i) := rx.alignLock.io.locked
     }
 
     val vio = VIO()
-    vio.io.probe_in0 := statusRxClkActive
-    vio.io.probe_in1 := statusRxRunning
+    vio.io.probe_in0 := (statusAlignedLane(3)(0) ## statusAlignedLane(2)(0) ## statusAlignedLane(1)(0) ## statusAlignedLane(0)(0))
+    vio.io.probe_in1 := (statusAlignedLane(3)(1) ## statusAlignedLane(2)(1) ## statusAlignedLane(1)(1) ## statusAlignedLane(0)(1))
     vio.io.probe_in2 := statusLocked
-    vio.io.probe_in3 := statusPowerGood
+    vio.io.probe_in3 := statusAligned
     vio.io.probe_in4 := statusLockedFor(0)
     vio.io.probe_in5 := statusLockedFor(1)
     vio.io.probe_in6 := statusLockedFor(2)
     vio.io.probe_in7 := statusLockedFor(3)
-    vio.io.probe_in8 := statusUnlockedFor(0)
-    vio.io.probe_in9 := statusUnlockedFor(1)
-    vio.io.probe_in10 := statusUnlockedFor(2)
-    vio.io.probe_in11 := statusUnlockedFor(3)
+    vio.io.probe_in8 := statusAlignedFor(0)
+    vio.io.probe_in9 := statusAlignedFor(1)
+    vio.io.probe_in10 := statusAlignedFor(2)
+    vio.io.probe_in11 := statusAlignedFor(3)
     vio.io.probe_in12 := statusRx(0).asBits
     vio.io.probe_in13 := statusRx(1).asBits
     vio.io.probe_in14 := statusRx(2).asBits

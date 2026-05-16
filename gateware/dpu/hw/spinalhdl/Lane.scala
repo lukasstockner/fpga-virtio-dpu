@@ -10,6 +10,11 @@ case class DiffPair() extends Bundle {
   val n = Bool()
 }
 
+case class Block() extends Bundle {
+  val header = Bits(2 bits)
+  val data = Bits(64 bits)
+}
+
 case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, txClockDomain: ClockDomain) extends Component {
   val io = new Bundle {
     // SerDes IO
@@ -26,89 +31,38 @@ case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, t
     val rx_clock_source = out port GTYClockSource()
     val tx_clock_source = out port GTYClockSource()
 
-    // Diagnostic info
-    val status_locked_for = out port UInt(48 bits)
-    val status_unlocked_for = out port UInt(48 bits)
-    val status_lock = out port Bool()
-    val status_rx = out port RXStatus()
-    val config_idle_pattern = in port Bits(4 bits)
-    val status_power_good = out port Bool()
-
     // TX data bus
-    val tx_running = out port Bool()
-    val tx_header = in port Bits(64 bits)
-    val tx_data = in port Bits(64 bits)
+    val tx = slave Stream(Block())
 
     // RX data bus
-    val rx_running = out port Bool()
-    val rx_header = out port Bits(2 bits)
-    val rx_data = out port Bits(64 bits)
-    val rx_block_lock = out port Bool()
+    val rx = master Flow(Block())
   }
 
   val gty = GTY(gtyModule, rxClk = rxClockDomain, txClk = txClockDomain)
 
   val rx = new ClockingArea(rxClockDomain) {
-    val running = Bool()
-    val data = Bits(64 bits)
-    val header = Bits(2 bits)
-    val blockLocked = Bool()
+    val data = gty.io.rxdata_out(0 to 63).reversed
+    val header = gty.io.rxheader_out(0 to 1).reversed
+    val running = gty.io.gtwiz_reset_rx_done_out
 
     // Block locking
     val blockLock = BlockLock()
     blockLock.io.running := running
     blockLock.io.header := header
-    blockLocked := blockLock.io.locked
-
-    // EXPERIMENT: Own gearbox
-    // val gearbox = Gearbox66x66()
-    // gearbox.io.in_data := gty.io.rxheader_out(0 to 1) ## gty.io.rxdata_out(0 to 63)
-    // gearbox.io.slip := blockLock.io.do_slip
-    // data := gearbox.io.out_data(63 downto 0).reversed
-    // header := gearbox.io.out_data(65 downto 64).reversed
-
-    // RX Detector
-    val rxDetector = RXDetector()
-    rxDetector.io.data := data
-    rxDetector.io.header := header
-
-    // GTY RX
-    running := gty.io.gtwiz_reset_rx_done_out
-    data := gty.io.rxdata_out(0 to 63).reversed
-    header := gty.io.rxheader_out(0 to 1).reversed
     gty.io.rxgearboxslip_in := blockLock.io.do_slip
+
+    io.rx.payload.data := data
+    io.rx.payload.header := header
+    io.rx.valid := running && blockLock.io.locked
   }
 
   val tx = new ClockingArea(txClockDomain) {
-    val running = Bool()
-    val data = Bits(64 bits)
-    val header = Bits(2 bits)
-
-    // Idle Transmitter
-    val idleTransmitter = IdleTransmitter()
-    data := idleTransmitter.io.data
-    header := idleTransmitter.io.header
-    idleTransmitter.io.config_idle_pattern := BufferCC.withTag(io.config_idle_pattern)
-
-    // GTY TX
-    running := gty.io.gtwiz_reset_tx_done_out
-    gty.io.txdata_in := data.reversed.resize(128)
-    gty.io.txheader_in := header.reversed.resize(6)
+    // We don't support TX pauses here
+    io.tx.ready := gty.io.gtwiz_reset_tx_done_out
+    gty.io.txdata_in := io.tx.payload.data.reversed.resize(128)
+    gty.io.txheader_in := io.tx.payload.header.reversed.resize(6)
     gty.io.txsequence_in := 0 // Always low for 64bit datapath
   }
-
-  io.status_lock := BufferCC.withTag(rx.blockLock.io.status_lock)
-  io.status_locked_for := BufferCC.withTag(rx.blockLock.io.status_locked_for)
-  io.status_unlocked_for := BufferCC.withTag(rx.blockLock.io.status_unlocked_for)
-  io.status_rx := BufferCC.withTag(rx.rxDetector.io.status_rx)
-  io.status_power_good := gty.io.gtpowergood_out
-
-  io.tx_running := tx.running
-
-  io.rx_running := rx.running
-  io.rx_header := rx.header
-  io.rx_data := rx.data
-  io.rx_block_lock := rx.blockLocked
 
   // GTY SerDes
   io.gty_tx.n := gty.io.gtytxn_out
