@@ -62,8 +62,6 @@ case class Top() extends Component {
     val rxClockGens = List(GTYClockGen(), GTYClockGen(), GTYClockGen(), GTYClockGen())
     val rxClockDomains = List(rxClockGens(0).makeClockDomain(), rxClockGens(1).makeClockDomain(), rxClockGens(2).makeClockDomain(), rxClockGens(3).makeClockDomain())
 
-    val txMarkers = List(0xB8896F477690L, 0x193B0FE6C4F0L, 0x649A3A9B65C5L, 0xC2865D3D79A2L)
-
     val lanes = List(
       Lane("LaneA", "gty_qsfp_a", rxClockDomains(0), txClockDomain),
       Lane("LaneB", "gty_qsfp_b", rxClockDomains(1), txClockDomain),
@@ -84,11 +82,6 @@ case class Top() extends Component {
       io.qsfp_tx_p(i) := lane.io.gty_tx.p
       io.qsfp_tx_n(i) := lane.io.gty_tx.n
       lane.io.qpll := gtyCommon.io.qpll0
-
-      val tx = new ClockingArea(txClockDomain) {
-        val gen = IdleTransmitter(txMarkers(i))
-        gen.io.stream >> lane.io.tx
-      }
 
       val rx = new ClockingArea(rxClockDomains(i)) {
         // Alignment locking
@@ -120,6 +113,25 @@ case class Top() extends Component {
 
       io.leds(i) := rx.locked
     })
+
+    val tx = new ClockingArea(txClockDomain) {
+      // Synchronize input
+      val buttons = BufferCC(io.buttons, inputAttributes = List(crossClockFalsePath(source = Some(io.buttons))))
+
+      // Generate 66b blocks
+      val transmitter = PacketTransmitter()
+      transmitter.io.sendPacket := buttons(1)
+
+      // Scramble and insert alignment
+      val encoder = WideEncoder()
+      encoder.io.input << transmitter.io.output
+
+      // Split blocks across lanes
+      val streams = StreamFork(encoder.io.output, 4, true)
+      for (((lane, stream), i) <- laneAreas.zip(streams).zipWithIndex) {
+        lane.lane.io.tx << stream.map(_(i))
+      }
+    }
 
     val rx = new ClockingArea(txClockDomain) {
       val aligner = Aligner(rxClockDomains)
@@ -174,8 +186,6 @@ object TopVerilog extends App {
 }
 
 /* TODO:
- - Lane Alignment module
- - BaseR testsuite (generate bitstream in Python)
  - Investigate (De)scramble latency and interaction with alignment skip
  - Own Gearbox (64:66 with slip)
  - Own Gearbox (128:330 with slip) into 5xblock detect

@@ -10,11 +10,6 @@ case class DiffPair() extends Bundle {
   val n = Bool()
 }
 
-case class Block() extends Bundle {
-  val header = Bits(2 bits)
-  val data = Bits(64 bits)
-}
-
 case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, txClockDomain: ClockDomain) extends Component {
   val io = new Bundle {
     // SerDes IO
