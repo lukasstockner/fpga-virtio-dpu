@@ -37,3 +37,10 @@ set_property -dict {PACKAGE_PIN E18 IOSTANDARD LVCMOS18} [get_ports clk50mhz]
 
 create_clock -period 20.000 -name clk_50mhz [get_ports clk50mhz]
 create_clock -period 6.400 -name clk_qsfp_ref [get_ports qsfp_refclk_p]
+
+set_property BITSTREAM.CONFIG.CONFIGRATE 51.0 [current_design]
+set_property BITSTREAM.CONFIG.SPI_BUSWIDTH 4 [current_design]
+set_property BITSTREAM.CONFIG.SPI_FALL_EDGE YES [current_design]
+set_property BITSTREAM.GENERAL.COMPRESS TRUE [current_design]
+set_property BITSTREAM.CONFIG.OVERTEMPSHUTDOWN ENABLE [current_design]
+set_property CONFIG_MODE SPIx4 [current_design]
