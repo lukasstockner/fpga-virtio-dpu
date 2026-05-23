@@ -30,6 +30,12 @@ case class Block() extends Bundle {
     this
   }
 
+  def data(data: Bits): Block = {
+    this.header := B"2'b10"
+    this.data := data
+    this
+  }
+
   def end(data: List[Int]): Block = {
     this.header := B"2'b01"
     // TODO: Separate bundle, toBits
