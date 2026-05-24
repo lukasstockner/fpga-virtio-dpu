@@ -49,12 +49,7 @@ case class Simulation() extends Component {
   appClockDomain.reset := io.reset
 
   val app = new ClockingArea(appClockDomain) {
-    val rxClockDomains = List(
-      makeClockDomain(0),
-      makeClockDomain(1),
-      makeClockDomain(2),
-      makeClockDomain(3)
-    )
+    val rxClockDomains = (0 until 4).map(makeClockDomain(_))
 
     val txMarkers =
       List(0xb8896f477690L, 0x193b0fe6c4f0L, 0x649a3a9b65c5L, 0xc2865d3d79a2L)
@@ -68,8 +63,8 @@ case class Simulation() extends Component {
 
         val rx = new ClockingArea(rxClockDomains(i)) {
           // Alignment locking
-          val alignLock = AlignmentLock(127)
-          alignLock.io.raw << io.rx(i)
+          val alignLock = MarkerLock(127)
+          alignLock.io.input << io.rx(i)
 
           val lockedFor = Reg(UInt(48 bits))
           when(io.rx(i).valid) {
@@ -79,7 +74,7 @@ case class Simulation() extends Component {
           }
 
           val alignedFor = Reg(UInt(48 bits))
-          when(alignLock.io.aligned.locked) {
+          when(alignLock.io.output.locked) {
             alignedFor := alignedFor + 1
           } otherwise {
             alignedFor := 0
@@ -93,11 +88,11 @@ case class Simulation() extends Component {
     val rx = new ClockingArea(txClockDomain) {
       val aligner = Aligner(rxClockDomains)
       for ((lane, area) <- aligner.io.lanes.zip(laneAreas)) {
-        lane := area.rx.alignLock.io.aligned
+        lane := area.rx.alignLock.io.output
       }
       val resetArea = new ResetArea(!aligner.io.locked, true) {
         val status = WideRxDetector()
-        status.io.aligned << aligner.io.aligned
+        status.io.aligned << aligner.io.output
         io.status := status.io.status
       }
     }

@@ -147,18 +147,20 @@ class TimingExtractorXdcCustom extends TimingExtractorListener {
   val oocFilename = s"$outDir/${component}_ooc.xdc"
   val oocWriter = new PrintWriter(new File(oocFilename))
 
-  def findDriverCell(s: String, destVar: String = "source"): String =
+  val regMatch = """_reg(\\\[.*\\\])?"""
+
+  def findDriverCell(s: Any, destVar: String = "source"): String =
     // TODO: Only use direct port for toplevel
-    // s"""set pin [get_pins "$s"]
-    //    |set net [get_nets -segments -of_objects $$pin]
-    //    |set source_pins [get_pins -of_objects $$net -filter {IS_LEAF && DIRECTION == OUT}]
-    //    |set $destVar [get_cells -of_objects $$source_pins]
-    //    |""".stripMargin
-    s"""set $destVar [get_ports "$s"]
+    s"""set_property KEEP true [get_nets "${pathOf(s)}"]
+       |set net [get_nets "${pathOf(s)}"]
+       |set source_pins [get_pins -of_objects $$net -filter {IS_LEAF && DIRECTION == OUT}]
+       |set $destVar [get_cells -of_objects $$source_pins]
        |""".stripMargin
+    // s"""set $destVar [get_ports "$s"]
+    //    |""".stripMargin
 
   def findClockPeriod(signal: Any, destVar: String = "clk_period"): String = {
-    s"""set clk_pin [get_pins "${pathOf(signal)}_reg*/C"]
+    s"""set clk_pin [get_pins -regexp "${pathOf(signal)}$regMatch/C"]
        |set clk [get_clocks -include_generated_clocks -of $$clk_pin]
        |set $destVar [get_property -min PERIOD $$clk]""".stripMargin
   }
@@ -179,7 +181,7 @@ class TimingExtractorXdcCustom extends TimingExtractorListener {
            |    the selector, you need to specify source= in the crossClockFalsePath tag.""".stripMargin)
     }
     val sourceLocator = falsePathTag.source.map { s =>
-      findDriverCell(s.getName())
+      findDriverCell(s)
     }.getOrElse("")
     val sourceOption = falsePathTag.source.map { _ => " -from $source" } getOrElse ""
     val quiet = if (resetIsDriver) " -quiet" else ""
@@ -188,7 +190,7 @@ class TimingExtractorXdcCustom extends TimingExtractorListener {
     writer.write(
       s"""
          |# False path: ${falsePathTag.source.getOrElse("[no source specified]")} -> $target
-$sourceLocator|set_false_path$quiet$sourceOption -to [get_pins "${pathOf(target)}_reg*/$pinName"]
+$sourceLocator|set_false_path$quiet$sourceOption -to [get_pins -regexp "${pathOf(target)}$regMatch/$pinName"]
          |""".stripMargin)
   }
 
@@ -204,8 +206,8 @@ $sourceLocator|set_false_path$quiet$sourceOption -to [get_pins "${pathOf(target)
          |# Max delay path: $source -> $target
 $sourceClockLocator
          |${findClockPeriod(target, "dst_clk_period")}
-         |set src  [get_cells "${pathOf(source)}_reg*"]
-         |set dest [get_pins  "${pathOf(target)}_reg*/D"]
+         |set src  [get_cells -regexp "${pathOf(source)}$regMatch"]
+         |set dest [get_pins  -regexp "${pathOf(target)}$regMatch/D"]
          |set_max_delay -from $$src -to $$dest [$maxDelay] -datapath_only
          |set_bus_skew  -from $$src -to $$dest $$dst_clk_period
          |""".stripMargin)

@@ -13,6 +13,21 @@ case class BUFG() extends BlackBox {
     val O = out port Bool()
   }
   noIoPrefix()
+  setBlackBoxName("BUFG")
+}
+
+case class BUFG_GT() extends BlackBox {
+  val io = new Bundle {
+    val CE = in port Bool()
+    val CEMASK = in port Bool()
+    val CLR = in port Bool()
+    val CLRMASK = in port Bool()
+    val DIV = in port UInt(3 bits)
+    val I = in port Bool()
+    val O = out port Bool()
+  }
+  noIoPrefix()
+  setBlackBoxName("BUFG_GT")
 }
 
 case class IBUF() extends BlackBox {
@@ -22,6 +37,7 @@ case class IBUF() extends BlackBox {
   }
   ClockDomainTag(this.clockDomain)(io.O)
   noIoPrefix()
+  setBlackBoxName("IBUF")
 }
 
 case class IBUFDS_GTE4(hrow_ck_sel: Int, icntl_rx: Int) extends BlackBox {
@@ -36,4 +52,5 @@ case class IBUFDS_GTE4(hrow_ck_sel: Int, icntl_rx: Int) extends BlackBox {
   addGeneric("REFCLK_HROW_CK_SEL", hrow_ck_sel)
   addGeneric("REFCLK_ICNTL_RX", icntl_rx)
   noIoPrefix()
+  setBlackBoxName("IBUFDS_GTE4")
 }

@@ -4,6 +4,7 @@ import spinal.core._
 import spinal.lib._
 import spinal.lib.fsm._
 import java.nio.Buffer
+import scala.tools.nsc.doc.Index
 
 case class AlignedLane() extends Bundle with IMasterSlave {
   val flow = Flow (Block())
@@ -16,20 +17,20 @@ case class AlignedLane() extends Bundle with IMasterSlave {
   }
 }
 
-case class AlignmentLock(spacing: Int) extends Component {
+case class MarkerLock(spacing: Int) extends Component {
   val io = new Bundle {
-    val raw = slave Flow (Block())
-    val aligned = master(AlignedLane())
+    val input = slave Flow (Block())
+    val output = master(AlignedLane())
   }
 
   // We start with no lock
   val locked = Reg(Bool, False)
-  io.aligned.locked := locked
+  io.output.locked := locked
   val laneNumber = Reg(Bits(4 bits))
-  io.aligned.number := laneNumber
+  io.output.number := laneNumber
 
-  val marker = io.raw.payload.data(23 downto 0)
-  val markerInv = io.raw.payload.data(55 downto 32)
+  val marker = io.input.payload.data(23 downto 0)
+  val markerInv = io.input.payload.data(55 downto 32)
   val isMarker = (
     (marker === B"24'x3D79A2") ## (marker === B"24'x9B65C5") ## (marker === B"24'xE6C4F0") ## (marker === B"24'x477690")
   )
@@ -40,8 +41,8 @@ case class AlignmentLock(spacing: Int) extends Component {
     val counter = Reg(UInt(14 bits))
     assert((1 << 14) > spacing)
 
-    io.aligned.flow.setIdle()
-    io.aligned.firstBlock := False
+    io.output.flow.setIdle()
+    io.output.firstBlock := False
 
     val stateInit = new State with EntryPoint {
       whenIsActive {
@@ -60,7 +61,7 @@ case class AlignmentLock(spacing: Int) extends Component {
     }
     val stateWaitForFirst = new State {
       whenIsActive {
-        when(io.raw.fire && (markerInv === ~marker) && isMarker.orR) {
+        when(io.input.fire && (markerInv === ~marker) && isMarker.orR) {
           // Valid header detected, remember it and wait for the next one
           firstMarker := marker
           goto(stateWaitForSecond)
@@ -78,7 +79,7 @@ case class AlignmentLock(spacing: Int) extends Component {
         counter := 0
       }
       whenIsActive {
-        when (!io.raw.fire) {
+        when (!io.input.fire) {
           // Pass
         } elsewhen (counter === U(spacing)) {
           // We should have the second alignment marker now
@@ -101,7 +102,7 @@ case class AlignmentLock(spacing: Int) extends Component {
         counter := 0
       }
       whenIsActive {
-        when (!io.raw.fire) {
+        when (!io.input.fire) {
           // Pass
         } elsewhen (counter === U(spacing)) {
           // We should have the next alignment marker now
@@ -120,19 +121,19 @@ case class AlignmentLock(spacing: Int) extends Component {
             }
           }
         } otherwise {
-          io.aligned.flow.push(io.raw.payload)
+          io.output.flow.push(io.input.payload)
           counter := counter + 1
-          io.aligned.firstBlock := (counter === U(0))
+          io.output.firstBlock := (counter === U(0))
         }
       }
     }
   }
 }
 
-case class Aligner(clocks: List[ClockDomain]) extends Component {
+case class Aligner(clocks: IndexedSeq[ClockDomain]) extends Component {
   val io = new Bundle {
     val lanes = Vec.fill(clocks.length)(slave(AlignedLane()))
-    val aligned = master Stream(Vec.fill(clocks.length)(Block()))
+    val output = master Stream(Vec.fill(clocks.length)(Block()))
     val locked = out port Bool()
     val overflow = out port Bool()
   }
@@ -258,5 +259,5 @@ case class Aligner(clocks: List[ClockDomain]) extends Component {
   }
   val shuffledStream = joinedStream.translateWith(shuffled)
   // Don't attempt to read FIFOs when we're not in the running state
-  io.aligned << shuffledStream.continueWhen(fsm.isActive(fsm.stateRunning))
+  io.output << shuffledStream.continueWhen(fsm.isActive(fsm.stateRunning))
 }

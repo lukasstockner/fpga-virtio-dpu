@@ -3,134 +3,171 @@ package loopback
 import spinal.core._
 import spinal.lib._
 
-/*
- * - Stream data into FIFO, discard if full
- * - Write to reset clears FIFO
- * - Read from ready checks FIFO
- * - Read from data gets next from FIFO
- * - Write to next pops FIFO
- */
-
-case class Wishbone(adr_width: Int, data_width: Int)
-    extends Bundle
-    with IMasterSlave {
-  assert(data_width % 8 == 0)
-  val cyc = Bool()
-  val stb = Bool()
-  val we = Bool()
-  val adr = UInt(adr_width bits)
-  val sel = Bits(data_width / 8 bits)
-  val dat_w = Bits(data_width bits)
-
-  val ack = Bool()
-  val dat_r = Bits(data_width bits)
-
-  override def asMaster(): Unit = {
-    out(cyc, sel, we, adr, stb, dat_w)
-    in(ack, dat_r)
-  }
-}
-
-case class RingBufferInterface() extends Bundle {
-    // 32-bit data width, therefore 30-bit address - last 2 bits are implicitly zero
-    val wishbone = slave(Wishbone(30, 32))
-
-    // Resets write pointer to zero.
-    // User must also set startPointer to zero.
-    val clear = in port Bool()
-
-    // The start of the valid range (inclusive)
-    val start_pointer = in port UInt(32 bits)
-    // The end of the valid range (exclusive)
-    val end_pointer = out port UInt(32 bits)
-}
-
-case class RingBuffer[T <: Data](val dataType: HardType[T], val slotWords: Int, val depth: Int) extends Component {
-    // Depth must be a power of 2
-    assert((depth & (depth - 1)) == 0)
-    // Slot width must be power of 2
-    assert((slotWords & (slotWords - 1)) == 0)
-    // Slot width must fit data
-    assert(32*slotWords >= dataType.getBitsWidth)
-
-    val depthWords = slotWords * depth
-
-    // Indices go from 0..depth
-    val indexWidth = BigInt(depth - 1).bitLength
-    // Indexing into each slot goes from 0..slotWords
-    val dataWordWidth = BigInt(slotWords - 1).bitLength
-    // Memory addresses go from 0..depthWords
-    val memoryAddressWidth = indexWidth + dataWordWidth
-
-    val io = new Bundle {
-        val push = slave(Stream(dataType))
-
-        val iface = RingBufferInterface()
-    }
-
-    val memory = Mem(dataType, depth)
-
-    val startPointer = io.iface.start_pointer
-    val endPointer = Reg(UInt(32 bits), U(0))
-    io.iface.end_pointer := endPointer
-
-    val startIndex = startPointer(indexWidth-1 downto 0)
-    val endIndex = endPointer(indexWidth-1 downto 0)
-
-    // Pointer wraparound logic
-    val empty = startPointer === endPointer
-    val full = (startIndex === endIndex) && !empty
-
-    // Stream into the memory if we have space
-    io.push.ready := !full
-    when (io.push.fire) {
-        memory.write(endIndex, io.push.payload)
-        // Intentional wraparound at 0xffffffff
-        endPointer := endPointer + 1
-    }
-
-    // Wishbone bus reads from memory
-    val wishbone = io.iface.wishbone
-    val readIndex = wishbone.adr(memoryAddressWidth-1 downto dataWordWidth)
-    val readWord = wishbone.adr(dataWordWidth-1 downto 0)
-    val readData = memory.readSync(readIndex)
-    val readBits = readData.asBits.resize(slotWords * 32)
-    val readWords = readBits.subdivideIn(32 bits, strict=true)
-    wishbone.dat_r := readWords(readWord)
-    // We are always ready to read
-    wishbone.ack := (wishbone.cyc && wishbone.stb).setAsReg()
-    // TODO: Respect sel? Refuse ack on write?
-
-    // Clear when requested
-    when (io.iface.clear) {
-        endPointer := U(0)
-    }
-}
-
 case class QSFP() extends Component {
   val io = new Bundle {
     val ringbuf = RingBufferInterface()
+
+    val qsfp_refclk = in port DiffPair()
+    val qsfp_rx = in port Vec.fill(4)(DiffPair())
+    val qsfp_tx = out port Vec.fill(4)(DiffPair())
+
+    val status_block_lock = out port Bits(4 bits)
+    val status_marker_lock = out port Bits(4 bits)
+    val status_block_lock_for = out port Vec.fill(4)(UInt(48 bits))
+    val status_marker_lock_for = out port Vec.fill(4)(UInt(48 bits))
+    val status_aligned = out port Bool()
+    val status_aligned_for = out port UInt(48 bits)
+    val status_overflow = out port Bool()
+
+    val status_qpll_lock = out port Bool()
+    val status_rx_clock_lock = out port Bits(12 bits)
+    val status_tx_clock_lock = out port Bits(3 bits)
+    val status_rx_running = out port Bits(4 bits)
+    val status_tx_running = out port Bits(4 bits)
+
+    val command_reset_pma = in port Bool()
+    val command_transmit_packet = in port Bool()
   }
 
-  val ring = RingBuffer(Block(), 4, 512)
+  val txClockGen = GTYClockGen()
+  // NOTE: Clockgen can be shared across lanes - 802.3 specifies that all lanes
+  // are on the same clock, merely with phase/skew differences (which the async
+  // gearbox and alignment process take care of).
+  val txClockDomain = txClockGen.domain
+
+  // Buffer incoming 156.25MHz reference clock
+  val refClockBuffer = IBUFDS_GTE4(2, 0)
+  refClockBuffer.io.I := io.qsfp_refclk.p
+  refClockBuffer.io.IB := io.qsfp_refclk.n
+  refClockBuffer.io.CEB := False
+
+  // Instantiate GTY_COMMON block, containing the QPLL
+  val gtyCommon = GTYCommon()
+  gtyCommon.io.qpll0_refclk := refClockBuffer.io.O
+
+  val rxClockGens = (0 until 4).map(_ => GTYClockGen())
+  val rxClockDomains = rxClockGens.map(_.domain)
+
+  val ring = RingBufferCC(Block(), 4, 512, txClockDomain, ClockDomain.current)
   ring.io.iface <> io.ringbuf
 
-  // 150MHz -> 100 events/sec
-  val packetTimer = Timeout(1500000)
-  val packetIndex = Counter(64 bits)
+  val lanes = (0 to 3).map(i => new Area {
+    val module = i match {
+      case 0 => "LaneA"
+      case 1 => "LaneB"
+      case 2 => "LaneC"
+      case 3 => "LaneD"
+    }
+    val gtyModule = i match {
+      case 0 => "gty_qsfp_a"
+      case 1 => "gty_qsfp_b"
+      case 2 => "gty_qsfp_c"
+      case 3 => "gty_qsfp_d"
+    }
 
-  val genStream = Stream(Block())
-  genStream.payload := Block().data(packetIndex.value.asBits)
-  genStream.valid := packetTimer
-  when(genStream.fire) {
-    packetIndex.increment()
-    packetTimer.clear()
+    val laneArea = new ResetArea(io.command_reset_pma, true) {
+      val lane = Lane(module, gtyModule, rxClockDomains(i), txClockDomain)
+    }
+    val lane = laneArea.lane
+
+    // Generate RX clock from CDR
+    rxClockGens(i).io.source := lane.io.rx_clock_source
+    // Supply reference clock
+    lane.io.qpll := gtyCommon.io.qpll0
+    if (i == 0) {
+      // Generate TX logic clock from lane A
+      txClockGen.io.source := lane.io.tx_clock_source
+      // Control QPLL from lane A's reset block
+      gtyCommon.io.qpll0_reset := lane.io.qpll_reset
+    }
+
+    // Hook up SerDes lanes
+    lane.io.gty_rx := io.qsfp_rx(i)
+    io.qsfp_tx(i) := lane.io.gty_tx
+
+    // Perform block and alignment locking on this lane
+    val rx = new ClockingArea(rxClockDomains(i)) {
+      // 66b block locking
+      val locked = RegNext(lane.io.rx.valid)
+
+      val lockedFor = Reg(UInt(48 bits))
+      when (locked) {
+        lockedFor := lockedFor + 1
+      } otherwise {
+        lockedFor := 0
+      }
+
+      // Alignment marker locking
+      val markerLock = MarkerLock(16383)
+      markerLock.io.input << lane.io.rx
+      val aligned = RegNext(markerLock.io.output.locked)
+
+      val alignedFor = Reg(UInt(48 bits))
+      when (aligned) {
+        alignedFor := alignedFor + 1
+      } otherwise {
+        alignedFor := 0
+      }
+    }
+  })
+  // Synchronize status into system clock domain
+  for ((lane, i) <- lanes.zipWithIndex) {
+    io.status_marker_lock_for(i) := BufferCC.withTag(lane.rx.alignedFor)
+    io.status_marker_lock(i) := BufferCC.withTag(lane.rx.aligned)
+    io.status_block_lock_for(i) := BufferCC.withTag(lane.rx.lockedFor)
+    io.status_block_lock(i) := BufferCC.withTag(lane.rx.locked)
+    io.status_rx_running(i) := BufferCC.withTag(lane.lane.io.rx_running)
+    io.status_tx_running(i) := BufferCC.withTag(lane.lane.io.tx.valid)
+    io.status_rx_clock_lock(3*i+2 downto 3*i) := BufferCC.falsePath(rxClockGens(i).io.source.pma_done) ## BufferCC.falsePath(rxClockGens(i).io.source.prgdiv_done) ## BufferCC.withTag(rxClockGens(i).io.active)
   }
+  io.status_qpll_lock := BufferCC.falsePath(gtyCommon.io.qpll0.lock)
+  io.status_tx_clock_lock := BufferCC.falsePath(txClockGen.io.source.pma_done) ## BufferCC.falsePath(txClockGen.io.source.prgdiv_done) ## BufferCC.withTag(txClockGen.io.active)
 
-  val scrambler = Scramble(1)
-  scrambler.io.out_data.map(_(0)) >> ring.io.push
-  scrambler.io.in_data << genStream.map(Vec(_))
-  //genStream >> ring.io.push
+  val rx = new ClockingArea(txClockDomain) {
+    // Lane aligner
+    val aligner = Aligner(rxClockDomains)
+    for ((alignerLane, lane) <- aligner.io.lanes.zip(lanes)) {
+      alignerLane := lane.rx.markerLock.io.output
+    }
+    val aligned = aligner.io.locked
+
+    // Aligner status
+    val alignedFor = Reg(UInt(48 bits))
+    when (aligned) {
+      alignedFor := alignedFor + 1
+    } otherwise {
+      alignedFor := 0
+    }
+
+    val resetArea = new ResetArea(!aligned, true) {
+      val decoder = WideRxDecoder()
+      decoder.io.input << aligner.io.output
+      ring.io.push << decoder.io.otherBlocks
+    }
+  }
+  // Synchronize status into system clock domain
+  io.status_aligned := BufferCC.withTag(rx.aligned)
+  io.status_aligned_for := BufferCC.withTag(rx.alignedFor)
+  io.status_overflow := BufferCC.withTag(rx.aligner.io.overflow)
+
+  val toggleTransmitPacket = Reg(Bool).toggleWhen(io.command_transmit_packet)
+  val tx = new ClockingArea(txClockDomain) {
+    val commandTransmitPacket = BufferCC.withTag(toggleTransmitPacket).edge()
+
+    // Generate 66b blocks
+    val transmitter = PacketTransmitter()
+    transmitter.io.sendPacket := commandTransmitPacket
+
+    // Scramble and insert alignment
+    val encoder = WideEncoder()
+    encoder.io.input << transmitter.io.output
+
+    // Split blocks across lanes
+    val streams = StreamFork(encoder.io.output, 4, true)
+    for (((lane, stream), i) <- lanes.zip(streams).zipWithIndex) {
+      lane.lane.io.tx << stream.map(_(i))
+    }
+  }
 
   noIoPrefix()
 }
@@ -146,111 +183,8 @@ object QSFPVerilog extends App {
     genLineComments = true
   )
 
-  config.generateVerilog(QSFP())
+  val report = config.generateVerilog(QSFP())
+  val extractor = new TimingExtractorXdcCustom
+  TimingExtractorCustom(report, extractor)
+  extractor.close()
 }
-
-
-/* TODO update based on RingBuffer, or delete I guess
-   case class SmartRingBuffer[T <: Data](val dataType: HardType[T], val slotWords: Int, val depth: Int) extends Component {
-       // Must be power of 2
-       assert((slotWords & (slotWords - 1)) == 0)
-       assert(32*slotWords >= dataType.getBitsWidth)
-
-       val depthWords = slotWords * depth
-
-       val pointerWidth = BigInt(depth - 1).bitLength
-       val dataWordWidth = BigInt(slotWords - 1).bitLength
-       val memoryAddressWidth = pointerWidth + dataWordWidth
-
-       val io = new Bundle {
-           val push = slave(Stream(dataType))
-
-           val pop = slave(Wishbone(30, 32))
-
-           val clear = in port Bool()
-
-           // The start of the valid range (inclusive)
-           val readPointer = out port Reg(UInt(pointerWidth bits), U(0))
-           // The end of the valid range (exclusive)
-           val writePointer = out port Reg(UInt(pointerWidth bits), U(0))
-
-           val setReadPointer = slave(Flow(UInt(pointerWidth bits)))
-       }
-
-       val memory = Mem(dataType, depth)
-
-       val nextWritePointer = UInt(pointerWidth bits)
-       when (io.writePointer === depth-1) {
-           nextWritePointer := 0
-       } otherwise {
-           nextWritePointer := io.writePointer + 1
-       }
-       val full = nextWritePointer === io.readPointer
-
-       // Stream into the memory if we have space
-       io.push.ready := !full
-       when (io.push.fire) {
-           memory.write(io.writePointer, io.push.payload)
-           io.writePointer := nextWritePointer
-       }
-
-       // Read out of the memory
-       // TODO: Maybe mask invalid reads (to empty slots)?
-       val adr = io.pop.adr.resize(memoryAddressWidth)
-       val slot = adr >> dataWordWidth
-       val word = adr(dataWordWidth-1 downto 0)
-       io.pop.dat_r := memory.readSync(slot).asBits.resize(dataWords*32).subdivideIn(32 bits, strict=true)(word)
-       io.pop.ack := io.pop.cyc && io.pop.stb
-
-       // Advance read pointer if requested.
-       // Don't allow read pointer to move ahead of write pointer.
-       // Due to the circular nature, it might already be "behind" numerically.
-       // For that case, we can pretend that the buffer is twice as long, and if read>write to begin with, replace `write` with `write+depth`.
-       // In the end, wrap back down.
-       // If depth is a power of 2, hopefully all the arithmetic should be optimized away.
-
-       // Unwrap the current write pointer
-       val unwrapWrite = UInt(pointerWidth+1 bits)
-       when (io.writePointer < io.readPointer) {
-           // Write is one wrap ahead of read, adjust for that
-           unwrapWrite := io.writePointer + depth
-       } otherwise {
-           unwrapWrite := io.writePointer.expand
-       }
-
-       // Unwrap the new read pointer
-       val unwrapSetRead = UInt(pointerWidth+1 bits)
-       when (io.setReadPointer.payload < io.readPointer) {
-           // New read pointer is one wrap ahead of the old one, adjust for that
-           unwrapSetRead := io.setReadPointer.payload + depth
-       } otherwise {
-           unwrapSetRead := io.setReadPointer.payload.expand
-       }
-
-       // Clamp the new read pointer
-       val unwrapNewRead = UInt(pointerWidth+1 bits)
-       when (unwrapSetRead > unwrapWrite) {
-           unwrapNewRead := unwrapWrite
-       } otherwise {
-           unwrapNewRead := unwrapSetRead
-       }
-
-       // Wrap the new read pointer
-       val wrapNewRead = UInt(pointerWidth bits)
-       when (unwrapNewRead >= depth) {
-           wrapNewRead := (unwrapNewRead - depth).resize(pointerWidth bits)
-       } otherwise {
-           wrapNewRead := unwrapNewRead.resize(pointerWidth bits)
-       }
-
-       when (io.setReadPointer.fire) {
-           io.readPointer := wrapNewRead
-       }
-
-       // Clear when requested
-       when (io.clear) {
-           io.readPointer := U(0)
-           io.writePointer := U(0)
-       }
-   }
- */

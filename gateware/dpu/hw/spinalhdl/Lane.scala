@@ -10,6 +10,33 @@ case class DiffPair() extends Bundle {
   val n = Bool()
 }
 
+case class GTYClockGen() extends Component {
+  val io = new Bundle {
+    val source = in port GTYClockSource()
+    val active = out port Bool()
+  }
+
+  val async_reset = ~(io.source.prgdiv_done && io.source.pma_done)
+
+  val bufg = BUFG_GT()
+  bufg.io.CE := True
+  bufg.io.CEMASK := False
+  bufg.io.CLR := async_reset
+  bufg.io.CLRMASK := False
+  bufg.io.DIV := 0
+  bufg.io.I := io.source.outclk
+
+  ClockDomain(bufg.io.O, async_reset, config = ClockDomainConfig(resetKind = ASYNC))(
+    io.active := BufferCC(True, False)
+  )
+
+  val domain = ClockDomain(
+    bufg.io.O,
+    !io.active,
+    config = ClockDomainConfig(resetKind = SYNC)
+  )
+}
+
 case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, txClockDomain: ClockDomain) extends Component {
   val io = new Bundle {
     // SerDes IO
@@ -30,9 +57,11 @@ case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, t
     // NOTE: Bit ordering is LSB-first, as in 802.3.
     // Bits 0 and 1 are the header, 2 to 65 are data.
     val tx = slave Stream(Block())
+    val tx_running = out port Bool()
 
     // RX data bus
     val rx = master Flow(Block())
+    val rx_running = out port Bool()
   }
 
   val gty = GTY(gtyModule, rxClk = rxClockDomain, txClk = txClockDomain)
@@ -40,9 +69,11 @@ case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, t
   val rx = new ClockingArea(rxClockDomain) {
     val data = gty.io.rxdata_out(0 to 63).reversed
     val header = gty.io.rxheader_out(0 to 1).reversed
-    val running = gty.io.gtwiz_reset_rx_done_out
+    // Register so we can safely CDC it
+    val running = RegNext(gty.io.gtwiz_reset_rx_done_out)
 
     // Block locking
+    // TODO: Redesign for stream interface for consistency
     val blockLock = BlockLock()
     blockLock.io.running := running
     blockLock.io.header := header
@@ -51,14 +82,21 @@ case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, t
     io.rx.payload.data := data
     io.rx.payload.header := header
     io.rx.valid := running && blockLock.io.locked
+
+    io.rx_running := running
   }
 
   val tx = new ClockingArea(txClockDomain) {
+    // Register so we can safely CDC it
+    val running = RegNext(gty.io.gtwiz_reset_tx_done_out)
+
     // We don't support TX pauses here
-    io.tx.ready := gty.io.gtwiz_reset_tx_done_out
+    io.tx.ready := running
     gty.io.txdata_in := io.tx.payload.data.reversed.resize(128)
     gty.io.txheader_in := io.tx.payload.header.reversed.resize(6)
     gty.io.txsequence_in := 0 // Always low for 64bit datapath
+
+    io.tx_running := running
   }
 
   // GTY SerDes
@@ -98,8 +136,6 @@ case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, t
   gty.io.gtwiz_reset_rx_datapath_in := False
   gty.io.gtwiz_reset_qpll0lock_in := io.qpll.lock
   io.qpll_reset := gty.io.gtwiz_reset_qpll0reset_out
-
-  noIoPrefix()
 
   this.definitionName = module
 }

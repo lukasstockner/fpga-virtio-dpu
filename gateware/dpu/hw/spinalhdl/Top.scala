@@ -22,7 +22,7 @@ case class Top() extends Component {
   // NOTE: Clockgen can be shared across lanes - 802.3 specifies that all lanes
   // are on the same clock, merely with phase/skew differences (which the async
   // gearbox and alignment process take care of).
-  val txClockDomain = txClockGen.makeClockDomain()
+  val txClockDomain = txClockGen.domain
 
   // Buffer incoming 156.25MHz reference clock
   val refClockBuffer = IBUFDS_GTE4(2, 0)
@@ -56,11 +56,11 @@ case class Top() extends Component {
     val statusLocked = Bits(4 bits)
     val statusAligned = Bits(4 bits)
     val statusRx = RXStatus()
-    val statusLockedFor = List(Reg(UInt(48 bits)), Reg(UInt(48 bits)), Reg(UInt(48 bits)), Reg(UInt(48 bits)))
-    val statusAlignedFor = List(Reg(UInt(48 bits)), Reg(UInt(48 bits)), Reg(UInt(48 bits)), Reg(UInt(48 bits)))
+    val statusLockedFor = Vec.fill(4)(Reg(UInt(48 bits)))
+    val statusAlignedFor = Vec.fill(4)(Reg(UInt(48 bits)))
 
-    val rxClockGens = List(GTYClockGen(), GTYClockGen(), GTYClockGen(), GTYClockGen())
-    val rxClockDomains = List(rxClockGens(0).makeClockDomain(), rxClockGens(1).makeClockDomain(), rxClockGens(2).makeClockDomain(), rxClockGens(3).makeClockDomain())
+  val rxClockGens = (0 until 4).map(_ => GTYClockGen())
+  val rxClockDomains = rxClockGens.map(_.domain)
 
     val lanes = List(
       Lane("LaneA", "gty_qsfp_a", rxClockDomains(0), txClockDomain),
@@ -72,11 +72,11 @@ case class Top() extends Component {
       val lane = lanes(i)
       if (i == 0) {
         // Generate TX logic clock from lane A
-        txClockGen.drive(lane.io.tx_clock_source)
+        txClockGen.io.source := lane.io.tx_clock_source
         // Control QPLL from lane A's reset block
         gtyCommon.io.qpll0_reset := lane.io.qpll_reset
       }
-      rxClockGens(i).drive(lane.io.rx_clock_source)
+      rxClockGens(i).io.source := lane.io.rx_clock_source
       lane.io.gty_rx.p := io.qsfp_rx_p(i)
       lane.io.gty_rx.n := io.qsfp_rx_n(i)
       io.qsfp_tx_p(i) := lane.io.gty_tx.p
@@ -85,8 +85,8 @@ case class Top() extends Component {
 
       val rx = new ClockingArea(rxClockDomains(i)) {
         // Alignment locking
-        val alignLock = AlignmentLock(16383)
-        alignLock.io.raw << lane.io.rx
+        val alignLock = MarkerLock(16383)
+        alignLock.io.input << lane.io.rx
 
         val lockedFor = Reg(UInt(48 bits))
         when (lane.io.rx.valid) {
@@ -96,7 +96,7 @@ case class Top() extends Component {
         }
 
         val alignedFor = Reg(UInt(48 bits))
-        when (alignLock.io.aligned.locked) {
+        when (alignLock.io.output.locked) {
           alignedFor := alignedFor + 1
         } otherwise {
           alignedFor := 0
@@ -106,7 +106,7 @@ case class Top() extends Component {
       }
 
       statusAlignedFor(i) := BufferCC.withTag(rx.alignedFor)
-      statusAligned(i) := BufferCC.withTag(rx.alignLock.io.aligned.locked)
+      statusAligned(i) := BufferCC.withTag(rx.alignLock.io.output.locked)
 
       statusLockedFor(i) := BufferCC.withTag(rx.lockedFor)
       statusLocked(i) := BufferCC.withTag(rx.locked)
@@ -136,15 +136,15 @@ case class Top() extends Component {
     val rx = new ClockingArea(txClockDomain) {
       val aligner = Aligner(rxClockDomains)
       for ((lane, area) <- aligner.io.lanes.zip(laneAreas)) {
-        lane := area.rx.alignLock.io.aligned
+        lane := area.rx.alignLock.io.output
       }
       io.leds(4) := aligner.io.locked
-      io.leds(5) := aligner.io.aligned.valid
+      io.leds(5) := aligner.io.output.valid
       io.leds(7) := aligner.io.overflow
 
       val resetArea = new ResetArea(!aligner.io.locked, true) {
         val status = WideRxDetector()
-        status.io.aligned << aligner.io.aligned
+        status.io.aligned << aligner.io.output
       }
     }
     statusRx := BufferCC.withTag(rx.resetArea.status.io.status)

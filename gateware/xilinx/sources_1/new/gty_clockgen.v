@@ -3,7 +3,7 @@ module gty_clockgen (
     input  wire pma_done,
     input  wire outclk,
     output wire usrclk,
-    output wire active
+    output reg active
 );
 
   wire reset_async;
@@ -28,8 +28,7 @@ module gty_clockgen (
       active_meta <= 1'b1;
       active_reg  <= active_meta;
     end
+    active <= active_reg;
   end
-
-  assign active = active_reg;
 
 endmodule

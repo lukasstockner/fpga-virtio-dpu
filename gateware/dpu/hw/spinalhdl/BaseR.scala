@@ -145,8 +145,48 @@ case class RXDetector() extends Component {
       io.status.numStarts := io.status.numStarts + 1
     }
   }
+}
 
-  noIoPrefix()
+case class WideRxDecoder() extends Component {
+  val io = new Bundle {
+    val input = slave Stream (Vec.fill(4)(Block()))
+    val idleBlocks = out port Reg(UInt(32 bits), U(0))
+    val invalidBlocks = out port Reg(UInt(32 bits), U(0))
+    val otherBlocks = master Stream(Block())
+  }
+
+  val descrambler = Descramble(4)
+  descrambler.io.in_data << io.input
+
+  val pushBlock = Reg(Bits(4 bits))
+  pushBlock.clearAll()
+
+  val blocks = descrambler.io.out_data.payload
+  descrambler.io.out_data.ready := True
+  when(descrambler.io.out_data.fire) {
+    val ctrlHeader = blocks.map(_.header === B"2'b01").asBits
+    val dataHeader = blocks.map(_.header === B"2'b10").asBits
+
+    val idleBlock =
+      ctrlHeader & blocks.map(_.data === B"64'x000000000000001E").asBits
+
+    // TODO: Also handle control blocks with unknown type
+    val invalid = ~(dataHeader | ctrlHeader)
+
+    pushBlock := ~idleBlock
+
+    io.idleBlocks := io.idleBlocks + CountOne(idleBlock)
+    io.invalidBlocks := io.invalidBlocks + CountOne(idleBlock)
+  }
+
+  val pushBlocks = (0 until 4).map(i => {
+    val stream = Stream(Block())
+    stream.valid := pushBlock(i)
+    stream.payload := blocks(i)
+    stream.queue(512)  // Hope this is enough to buffer bursts, TODO remove
+  })
+  val pushBlockMerged = StreamArbiterFactory.roundRobin.noLock.on(pushBlocks)
+  io.otherBlocks << pushBlockMerged
 }
 
 case class WideRxDetector() extends Component {
@@ -210,8 +250,6 @@ case class IdleTransmitter(marker: Long) extends Component {
     // No need to check valid here, scrambler must always be valid, we can't pause.
     io.stream.payload := scrambler.io.out_data.payload(0)
   }
-
-  noIoPrefix()
 }
 
 case class WideEncoder() extends Component {
@@ -248,8 +286,6 @@ case class WideEncoder() extends Component {
     io.output.payload := scrambler.io.out_data.payload
     scrambler.io.out_data.ready := io.output.fire
   }
-
-  noIoPrefix()
 }
 
 case class PacketTransmitter() extends Component {

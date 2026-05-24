@@ -108,6 +108,4 @@ case class BlockLock() extends Component {
       }
     }
   }
-
-  noIoPrefix()
 }

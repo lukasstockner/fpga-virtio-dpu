@@ -96,39 +96,6 @@ case class GTYClockSource() extends Bundle {
   val outclk = Bool()
 }
 
-// Generates a user clock from an GTYClockSource
-// Technically not an IP block, but written in Verilog for now
-case class GTYClockGen() extends BlackBox {
-  val io = new Bundle {
-    val prgdiv_done = in port Bool()
-    val pma_done = in port Bool()
-    val outclk = in port Bool()
-    val usrclk = out port Bool()
-    val active = out port Bool()
-  }
-
-  def drive(source: GTYClockSource) {
-    this.io.outclk := source.outclk
-    this.io.pma_done := source.pma_done
-    this.io.prgdiv_done := source.prgdiv_done
-  }
-
-  def makeClockDomain(): ClockDomain = {
-    val domain = ClockDomain(
-      this.io.usrclk,
-      !this.io.active,
-      config = ClockDomainConfig(resetKind = SYNC)
-    )
-    ClockDomainTag(domain)(
-      this.io.active
-    )
-    domain
-  }
-
-  noIoPrefix()
-  setBlackBoxName("gty_clockgen")
-}
-
 // Signals produced by a GTY Common QPLL
 case class QPLLOutput() extends Bundle {
   val outclk = Bool()
