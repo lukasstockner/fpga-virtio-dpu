@@ -7,20 +7,17 @@ import spinal.lib.eda.TimingExtractor
 
 case class Simulation() extends Component {
   val io = new Bundle {
-    val reset = in port Bool()
-    val clk50mhz = in port Bool()
-
     val txClock = in port Bool()
     val txClockActive = in port Bool()
 
     val rxClock = Vec.fill(4)(in port Bool())
     val rxClockActive = Vec.fill(4)(in port Bool())
 
-    val tx = Vec.fill(4)(master Stream(Block()))
-    val rx = Vec.fill(4)(slave Flow(Block()))
-
-    val status = out port RXStatus()
+    val otherBlocks = master Stream(Block())
   }
+
+  val io_rx = Vec.fill(4)(Flow(Block()))
+  val io_tx = Vec.fill(4)(Stream(Block()))
 
   def makeClockDomain(i: Int): ClockDomain = {
     val domain = ClockDomain(
@@ -29,7 +26,7 @@ case class Simulation() extends Component {
       config = ClockDomainConfig(resetKind = SYNC)
     )
     ClockDomainTag(domain)(io.rxClockActive(i))
-    ClockDomainTag(domain)(io.rx(i))
+    ClockDomainTag(domain)(io_rx(i))
     domain
   }
 
@@ -39,62 +36,52 @@ case class Simulation() extends Component {
     config = ClockDomainConfig(resetKind = SYNC)
   )
   ClockDomainTag(txClockDomain)(io.txClockActive)
-  ClockDomainTag(txClockDomain)(io.tx)
-  ClockDomainTag(txClockDomain)(io.status)
+  ClockDomainTag(txClockDomain)(io_tx)
 
-  // Generate app clock from (buffered) 50MHz input.
-  // Reset is synchronous and sourced from either the button or VIO.
-  val appClockDomain = ClockDomain.internal("app")
-  appClockDomain.clock := io.clk50mhz
-  appClockDomain.reset := io.reset
+  val rxClockDomains = (0 until 4).map(makeClockDomain(_))
 
-  val app = new ClockingArea(appClockDomain) {
-    val rxClockDomains = (0 until 4).map(makeClockDomain(_))
+  io_tx.zip(io_rx).zip(rxClockDomains).map({ case ((tx, rx), rxDomain) => {
+    val fifo = StreamFifoCC(Block(), 512, txClockDomain, rxDomain)
+    fifo.io.push << tx
+    fifo.io.pop.freeRun.asFlow >> rx
+  }})
 
-    val txMarkers =
-      List(0xb8896f477690L, 0x193b0fe6c4f0L, 0x649a3a9b65c5L, 0xc2865d3d79a2L)
-
-    val laneAreas = (0 to 3).map(i =>
-      new Area {
-        val tx = new ClockingArea(txClockDomain) {
-          val gen = IdleTransmitter(txMarkers(i))
-          gen.io.stream >> io.tx(i)
-        }
-
-        val rx = new ClockingArea(rxClockDomains(i)) {
-          // Alignment locking
-          val alignLock = MarkerLock(127)
-          alignLock.io.input << io.rx(i)
-
-          val lockedFor = Reg(UInt(48 bits))
-          when(io.rx(i).valid) {
-            lockedFor := lockedFor + 1
-          } otherwise {
-            lockedFor := 0
-          }
-
-          val alignedFor = Reg(UInt(48 bits))
-          when(alignLock.io.output.locked) {
-            alignedFor := alignedFor + 1
-          } otherwise {
-            alignedFor := 0
-          }
-
-          val locked = RegNext(io.rx(i).valid)
-        }
+  val lanes = (0 to 3).map(i =>
+    new Area {
+      val rx = new ClockingArea(rxClockDomains(i)) {
+        // Alignment locking
+        val markerLock = MarkerLock(127)
+        markerLock.io.input << io_rx(i)
       }
-    )
+    }
+  )
 
-    val rx = new ClockingArea(txClockDomain) {
-      val aligner = Aligner(rxClockDomains)
-      for ((lane, area) <- aligner.io.lanes.zip(laneAreas)) {
-        lane := area.rx.alignLock.io.output
-      }
-      val resetArea = new ResetArea(!aligner.io.locked, true) {
-        val status = WideRxDetector()
-        status.io.aligned << aligner.io.output
-        io.status := status.io.status
-      }
+  val rx = new ClockingArea(txClockDomain) {
+    val aligner = Aligner(rxClockDomains)
+    for ((lane, area) <- aligner.io.lanes.zip(lanes)) {
+      lane := area.rx.markerLock.io.output
+    }
+
+    new ResetArea(!aligner.io.locked, true) {
+      val decoder = WideRxDecoder()
+      decoder.io.input << aligner.io.output
+      io.otherBlocks << decoder.io.pushBlocks
+    }
+  }
+
+  val tx = new ClockingArea(txClockDomain) {
+    // Generate 66b blocks
+    val transmitter = PacketTransmitter()
+    transmitter.io.sendPacket := False
+
+    // Scramble and insert alignment
+    val encoder = WideEncoder(7 bits)
+    encoder.io.input << transmitter.io.output
+
+    // Split blocks across lanes
+    val streams = StreamFork(encoder.io.output, 4, true)
+    for ((stream, i) <- streams.zipWithIndex) {
+      io_tx(i) << stream.map(_(i))
     }
   }
 

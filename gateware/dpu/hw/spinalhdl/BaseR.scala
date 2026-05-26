@@ -45,7 +45,8 @@ case class Block() extends Bundle {
     )
     val content = data.length match {
       case 0 => B(0, 56 bits)
-      case _ => data.map(B(_, 8 bits)).reduceLeft((l, h) => h ## l).resize(56 bits)
+      case _ =>
+        data.map(B(_, 8 bits)).reduceLeft((l, h) => h ## l).resize(56 bits)
     }
     this.data := content ## tag
     this
@@ -105,7 +106,7 @@ case class Descramble(lanes: Int) extends Component {
   when(io.in_data.fire) {
     stateReg := state
   }
-  io.out_data << io.in_data.translateWith(outBlocks)
+  io.out_data << io.in_data.translateWith(outBlocks).m2sPipe()
 }
 
 case class RXStatus() extends Bundle {
@@ -150,43 +151,52 @@ case class RXDetector() extends Component {
 case class WideRxDecoder() extends Component {
   val io = new Bundle {
     val input = slave Stream (Vec.fill(4)(Block()))
-    val idleBlocks = out port Reg(UInt(32 bits), U(0))
-    val invalidBlocks = out port Reg(UInt(32 bits), U(0))
-    val otherBlocks = master Stream(Block())
+    val idleBlocks = out port Reg(UInt(64 bits), U(0))
+    val orderedBlocks = out port Reg(UInt(64 bits), U(0))
+    val packetBlocks = out port Reg(UInt(64 bits), U(0))
+    val invalidBlocks = out port Reg(UInt(64 bits), U(0))
+    val pushBlocks = master Stream (Block())
   }
 
   val descrambler = Descramble(4)
   descrambler.io.in_data << io.input
 
-  val pushBlock = Reg(Bits(4 bits))
+  val pushBlock = Bits(4 bits)
   pushBlock.clearAll()
 
   val blocks = descrambler.io.out_data.payload
   descrambler.io.out_data.ready := True
   when(descrambler.io.out_data.fire) {
-    val ctrlHeader = blocks.map(_.header === B"2'b01").asBits
-    val dataHeader = blocks.map(_.header === B"2'b10").asBits
+    val ctrlBlock = blocks.map(_.header === B"2'b01").asBits
+    val dataBlock = blocks.map(_.header === B"2'b10").asBits
 
-    val idleBlock =
-      ctrlHeader & blocks.map(_.data === B"64'x000000000000001E").asBits
+    val endTypes = List(0x87, 0x99, 0xAA, 0xB4, 0xCC, 0xD2, 0xE1, 0xFF)
 
-    // TODO: Also handle control blocks with unknown type
-    val invalid = ~(dataHeader | ctrlHeader)
+    val idleBlock = ctrlBlock & blocks.map(_.data === B"64'x000000000000001E").asBits
+    val startBlock = ctrlBlock & blocks.map(_.data(7 downto 0) === B"8'x78").asBits
+    val endBlock = ctrlBlock & blocks.map(data => endTypes.map(data.data(7 downto 0) === B(_, 8 bits)).orR).asBits
+    val orderedBlock = ctrlBlock & blocks.map(_.data(7 downto 0) === B"8'x4b").asBits & blocks.map(_.data(63 downto 36) === B"28'x0").asBits
 
-    pushBlock := ~idleBlock
+    val packetBlock = startBlock | dataBlock | endBlock
+    val invalidBlock = ~(idleBlock | packetBlock | orderedBlock)
+
+    pushBlock := packetBlock
 
     io.idleBlocks := io.idleBlocks + CountOne(idleBlock)
-    io.invalidBlocks := io.invalidBlocks + CountOne(idleBlock)
+    io.orderedBlocks := io.orderedBlocks + CountOne(orderedBlock)
+    io.packetBlocks := io.packetBlocks + CountOne(packetBlock)
+    io.invalidBlocks := io.invalidBlocks + CountOne(invalidBlock)
   }
 
   val pushBlocks = (0 until 4).map(i => {
     val stream = Stream(Block())
     stream.valid := pushBlock(i)
     stream.payload := blocks(i)
-    stream.queue(512)  // Hope this is enough to buffer bursts, TODO remove
+    stream.queue(512) // Hope this is enough to buffer bursts, TODO remove
   })
+  // TODO: Fix packets getting wrong order?
   val pushBlockMerged = StreamArbiterFactory.roundRobin.noLock.on(pushBlocks)
-  io.otherBlocks << pushBlockMerged
+  io.pushBlocks << pushBlockMerged
 }
 
 case class WideRxDetector() extends Component {
@@ -252,7 +262,7 @@ case class IdleTransmitter(marker: Long) extends Component {
   }
 }
 
-case class WideEncoder() extends Component {
+case class WideEncoder(markerCounterWidth: BitCount) extends Component {
   val io = new Bundle {
     // Input must always be valid!
     val input = slave Stream (Vec.fill(4)(Block()))
@@ -273,7 +283,7 @@ case class WideEncoder() extends Component {
 
   io.output.valid := True
 
-  val counter = Reg(UInt(14 bits), U(0))
+  val counter = Reg(UInt(markerCounterWidth), U(0))
   when(io.output.fire) {
     counter := counter + 1
   }
@@ -336,7 +346,12 @@ case class PacketTransmitter() extends Component {
     }
     val stateSendEnd = new State {
       whenIsActive {
-        io.output.payload := Vec(Block().end(List()), Block().idle(), Block().idle(), Block().idle())
+        io.output.payload := Vec(
+          Block().end(List()),
+          Block().idle(),
+          Block().idle(),
+          Block().idle()
+        )
         when(io.output.fire) {
           goto(stateIdle)
         }

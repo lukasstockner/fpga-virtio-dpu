@@ -151,17 +151,6 @@ case class Aligner(clocks: IndexedSeq[ClockDomain]) extends Component {
   // Must be held for several cycles to ensure it arrives in the other clock domain.
   val allReset = Reg(Bool())
 
-  // TODO:
-  // - Reset all FIFOs and firstBlock flags
-  // - Wait for all lanes to be locked and consistent (no doubles), need to BufferCC this info
-  // - Raise flag allowing lanes to start buffering on firstBlock
-  // - Wait for first lane to report that it's buffering
-  // - Start timer
-  // - Wait >180ns (max allowed skew)
-  // - Check if all lanes are buffering
-  // - If not, restart
-  // - If yes, start joining to 256b wide stream
-  // - If any lock is lost, restart
   val lanes = io.lanes.zip(clocks).map({case (lane, clock) => 
     val reset = BufferCC.withTag(allReset)
     new ClockingArea(clock.copy(reset = clock.readResetWire | reset)) {

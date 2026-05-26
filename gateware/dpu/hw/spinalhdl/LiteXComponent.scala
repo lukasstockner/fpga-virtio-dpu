@@ -13,10 +13,7 @@ case class QSFP() extends Component {
 
     val status_block_lock = out port Bits(4 bits)
     val status_marker_lock = out port Bits(4 bits)
-    val status_block_lock_for = out port Vec.fill(4)(UInt(48 bits))
-    val status_marker_lock_for = out port Vec.fill(4)(UInt(48 bits))
     val status_aligned = out port Bool()
-    val status_aligned_for = out port UInt(48 bits)
     val status_overflow = out port Bool()
 
     val status_qpll_lock = out port Bool()
@@ -24,6 +21,14 @@ case class QSFP() extends Component {
     val status_tx_clock_lock = out port Bits(3 bits)
     val status_rx_running = out port Bits(4 bits)
     val status_tx_running = out port Bits(4 bits)
+
+    val counter_block_lock_for = out port Vec.fill(4)(UInt(48 bits))
+    val counter_marker_lock_for = out port Vec.fill(4)(UInt(48 bits))
+    val counter_aligned_for = out port UInt(48 bits)
+    val counter_idle_blocks = out port UInt(64 bits)
+    val counter_ordered_blocks = out port UInt(64 bits)
+    val counter_packet_blocks = out port UInt(64 bits)
+    val counter_invalid_blocks = out port UInt(64 bits)
 
     val command_reset_pma = in port Bool()
     val command_transmit_packet = in port Bool()
@@ -112,16 +117,17 @@ case class QSFP() extends Component {
   })
   // Synchronize status into system clock domain
   for ((lane, i) <- lanes.zipWithIndex) {
-    io.status_marker_lock_for(i) := BufferCC.withTag(lane.rx.alignedFor)
     io.status_marker_lock(i) := BufferCC.withTag(lane.rx.aligned)
-    io.status_block_lock_for(i) := BufferCC.withTag(lane.rx.lockedFor)
     io.status_block_lock(i) := BufferCC.withTag(lane.rx.locked)
     io.status_rx_running(i) := BufferCC.withTag(lane.lane.io.rx_running)
     io.status_tx_running(i) := BufferCC.withTag(lane.lane.io.tx.valid)
-    io.status_rx_clock_lock(3*i+2 downto 3*i) := BufferCC.falsePath(rxClockGens(i).io.source.pma_done) ## BufferCC.falsePath(rxClockGens(i).io.source.prgdiv_done) ## BufferCC.withTag(rxClockGens(i).io.active)
+    io.status_rx_clock_lock(3*i+2 downto 3*i) := BufferCC.falsePath(rxClockGens(i).io.source.pma_done ## rxClockGens(i).io.source.prgdiv_done) ## BufferCC.withTag(rxClockGens(i).io.active)
+
+    io.counter_block_lock_for(i) := BufferCC.withTag(lane.rx.lockedFor)
+    io.counter_marker_lock_for(i) := BufferCC.withTag(lane.rx.alignedFor)
   }
   io.status_qpll_lock := BufferCC.falsePath(gtyCommon.io.qpll0.lock)
-  io.status_tx_clock_lock := BufferCC.falsePath(txClockGen.io.source.pma_done) ## BufferCC.falsePath(txClockGen.io.source.prgdiv_done) ## BufferCC.withTag(txClockGen.io.active)
+  io.status_tx_clock_lock := BufferCC.falsePath(txClockGen.io.source.pma_done ## txClockGen.io.source.prgdiv_done) ## BufferCC.withTag(txClockGen.io.active)
 
   val rx = new ClockingArea(txClockDomain) {
     // Lane aligner
@@ -142,13 +148,19 @@ case class QSFP() extends Component {
     val resetArea = new ResetArea(!aligned, true) {
       val decoder = WideRxDecoder()
       decoder.io.input << aligner.io.output
-      ring.io.push << decoder.io.otherBlocks
+      ring.io.push << decoder.io.pushBlocks
     }
+    val decoder = resetArea.decoder
   }
   // Synchronize status into system clock domain
   io.status_aligned := BufferCC.withTag(rx.aligned)
-  io.status_aligned_for := BufferCC.withTag(rx.alignedFor)
   io.status_overflow := BufferCC.withTag(rx.aligner.io.overflow)
+
+  io.counter_aligned_for := BufferCC.withTag(rx.alignedFor)
+  io.counter_idle_blocks := BufferCC.withTag(rx.decoder.io.idleBlocks)
+  io.counter_ordered_blocks := BufferCC.withTag(rx.decoder.io.orderedBlocks)
+  io.counter_packet_blocks := BufferCC.withTag(rx.decoder.io.packetBlocks)
+  io.counter_invalid_blocks := BufferCC.withTag(rx.decoder.io.invalidBlocks)
 
   val toggleTransmitPacket = Reg(Bool).toggleWhen(io.command_transmit_packet)
   val tx = new ClockingArea(txClockDomain) {
@@ -159,7 +171,7 @@ case class QSFP() extends Component {
     transmitter.io.sendPacket := commandTransmitPacket
 
     // Scramble and insert alignment
-    val encoder = WideEncoder()
+    val encoder = WideEncoder(14 bits)
     encoder.io.input << transmitter.io.output
 
     // Split blocks across lanes
