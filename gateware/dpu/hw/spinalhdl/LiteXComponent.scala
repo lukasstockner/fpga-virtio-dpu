@@ -2,10 +2,14 @@ package loopback
 
 import spinal.core._
 import spinal.lib._
+import spinal.lib.bus.wishbone._
+import spinal.lib.bus.misc.MaskMapping
 
 case class QSFP() extends Component {
   val io = new Bundle {
     val ringbuf = RingBufferInterface()
+
+    val drp_bus = slave(bus.wishbone.Wishbone(30, 32))
 
     val qsfp_refclk = in port DiffPair()
     val qsfp_rx = in port Vec.fill(4)(DiffPair())
@@ -32,6 +36,8 @@ case class QSFP() extends Component {
 
     val command_reset_pma = in port Bool()
     val command_transmit_packet = in port Bool()
+
+    val control_loopback = in port Bool()
   }
 
   val txClockGen = GTYClockGen()
@@ -50,6 +56,9 @@ case class QSFP() extends Component {
   val gtyCommon = GTYCommon()
   gtyCommon.io.qpll0_refclk := refClockBuffer.io.O
 
+  // TODO: Also share this clock - 802.3 specifies that all lanes
+  // are on the same clock, merely with phase/skew differences (which the async
+  // gearbox and alignment process take care of).
   val rxClockGens = (0 until 4).map(_ => GTYClockGen())
   val rxClockDomains = rxClockGens.map(_.domain)
 
@@ -114,6 +123,11 @@ case class QSFP() extends Component {
         alignedFor := 0
       }
     }
+
+    // Hook up debug ports
+    val drp = new Wishbone(io.drp_bus.config)
+    WishboneAdapter(drp, lane.io.drp, true, true, false)
+    lane.io.loopback := io.control_loopback
   })
   // Synchronize status into system clock domain
   for ((lane, i) <- lanes.zipWithIndex) {
@@ -128,6 +142,10 @@ case class QSFP() extends Component {
   }
   io.status_qpll_lock := BufferCC.falsePath(gtyCommon.io.qpll0.lock)
   io.status_tx_clock_lock := BufferCC.falsePath(txClockGen.io.source.pma_done ## txClockGen.io.source.prgdiv_done) ## BufferCC.withTag(txClockGen.io.active)
+  // Mux DRP bus
+  val drp = WishboneDecoder(io.drp_bus, lanes.zipWithIndex.map({
+    case (lane, i) => (lane.drp, MaskMapping(i * 0x400, 0xC00))
+  }))
 
   val rx = new ClockingArea(txClockDomain) {
     // Lane aligner

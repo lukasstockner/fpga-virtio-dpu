@@ -2,6 +2,7 @@ package loopback
 
 import spinal.core._
 import spinal.lib._
+import spinal.lib.fsm._
 import spinal.lib.eda.xilinx.TimingExtractorXdc
 import spinal.lib.eda.TimingExtractor
 
@@ -62,6 +63,10 @@ case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, t
     // RX data bus
     val rx = master Flow(Block())
     val rx_running = out port Bool()
+
+    // Debug
+    val loopback = in port Bool()
+    val drp = slave(bus.wishbone.Wishbone(10, 16))
   }
 
   val gty = GTY(gtyModule, rxClk = rxClockDomain, txClk = txClockDomain)
@@ -136,6 +141,66 @@ case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, t
   gty.io.gtwiz_reset_rx_datapath_in := False
   gty.io.gtwiz_reset_qpll0lock_in := io.qpll.lock
   io.qpll_reset := gty.io.gtwiz_reset_qpll0reset_out
+
+  // Loopback
+  gty.io.loopback_in := B"3'b010"//Mux(io.loopback, B"3'b010", B"3'b000")
+
+  // Eyescan
+  gty.io.eyescantrigger_in := False
+
+  // DRP
+  val drp = new StateMachine {
+    val drp_en = Reg(Bool) init False
+    val drp_we = Reg(Bool) init False
+    val drp_ack = Reg(Bool) init False
+
+    io.drp.ACK := drp_ack
+    gty.io.drpclk_in := ClockDomain.current.readClockWire
+    gty.io.drpen_in := drp_en
+    gty.io.drpwe_in := drp_we
+    gty.io.drpaddr_in := io.drp.ADR
+    gty.io.drpdi_in := io.drp.DAT_MOSI
+    io.drp.DAT_MISO := gty.io.drpdo_out
+
+    drp_en := False
+    drp_we := False
+    drp_ack := False
+    val stateIdle: State = new State with EntryPoint {
+      whenIsActive {
+        when (io.drp.CYC && io.drp.STB) {
+          when (io.drp.WE) {
+            goto(stateWrite)
+          } otherwise {
+            goto(stateRead)
+          }
+        }
+      }
+    }
+    val stateWrite = new State {
+      onEntry {
+        drp_en := True
+        drp_we := True
+      }
+      whenIsActive {
+        when (gty.io.drprdy_out) {
+          drp_ack := True
+          goto(stateIdle)
+        }
+      }
+    }
+    val stateRead = new State {
+      onEntry {
+        drp_en := True
+      }
+      whenIsActive {
+        when (gty.io.drprdy_out) {
+          drp_ack := True
+          goto(stateIdle)
+        }
+      }
+    }
+  }
+
 
   this.definitionName = module
 }

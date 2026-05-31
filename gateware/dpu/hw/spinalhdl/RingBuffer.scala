@@ -2,26 +2,7 @@ package loopback
 
 import spinal.core._
 import spinal.lib._
-
-case class Wishbone(adr_width: Int, data_width: Int)
-    extends Bundle
-    with IMasterSlave {
-  assert(data_width % 8 == 0)
-  val cyc = Bool()
-  val stb = Bool()
-  val we = Bool()
-  val adr = UInt(adr_width bits)
-  val sel = Bits(data_width / 8 bits)
-  val dat_w = Bits(data_width bits)
-
-  val ack = Bool()
-  val dat_r = Bits(data_width bits)
-
-  override def asMaster(): Unit = {
-    out(cyc, sel, we, adr, stb, dat_w)
-    in(ack, dat_r)
-  }
-}
+import spinal.lib.bus.wishbone.Wishbone
 
 case class RingBufferInterface() extends Bundle {
   // 32-bit data width, therefore 30-bit address - last 2 bits are implicitly zero
@@ -87,14 +68,14 @@ case class RingBuffer[T <: Data](
 
   // Wishbone bus reads from memory
   val wishbone = io.iface.wishbone
-  val readIndex = wishbone.adr(memoryAddressWidth - 1 downto dataWordWidth)
-  val readWord = wishbone.adr(dataWordWidth - 1 downto 0)
+  val readIndex = wishbone.ADR(memoryAddressWidth - 1 downto dataWordWidth)
+  val readWord = wishbone.ADR(dataWordWidth - 1 downto 0)
   val readData = memory.readSync(readIndex)
   val readBits = readData.asBits.resize(slotWords * 32)
   val readWords = readBits.subdivideIn(32 bits, strict = true)
-  wishbone.dat_r := readWords(readWord)
+  wishbone.DAT_MISO := readWords(readWord)
   // We are always ready to read
-  wishbone.ack := (wishbone.cyc && wishbone.stb).setAsReg()
+  wishbone.ACK := (wishbone.CYC && wishbone.STB).setAsReg()
   // TODO: Respect sel? Refuse ack on write?
 
   // Clear when requested
@@ -194,14 +175,14 @@ case class RingBufferCC[T <: Data](
 
     // Wishbone bus reads from memory
     val wishbone = io.iface.wishbone
-    val readIndex = wishbone.adr(memoryAddressWidth - 1 downto dataWordWidth)
-    val readWord = wishbone.adr(dataWordWidth - 1 downto 0)
+    val readIndex = wishbone.ADR(memoryAddressWidth - 1 downto dataWordWidth)
+    val readWord = wishbone.ADR(dataWordWidth - 1 downto 0)
     val readData = memory.readSync(readIndex, clockCrossing = true)
     val readBits = readData.asBits.resize(slotWords * 32)
     val readWords = readBits.subdivideIn(32 bits, strict = true)
-    wishbone.dat_r := readWords(readWord)
+    wishbone.DAT_MISO := readWords(readWord)
     // We are always ready to read
-    wishbone.ack := (wishbone.cyc && wishbone.stb).setAsReg()
+    wishbone.ACK := (wishbone.CYC && wishbone.STB).setAsReg()
     // TODO: Respect sel? Refuse ack on write?
 
     // Whether we still need to inform the push side about a clear

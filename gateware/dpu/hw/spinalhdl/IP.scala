@@ -22,6 +22,19 @@ case class GTY(module: String, rxClk: ClockDomain, txClk: ClockDomain)
     val gtwiz_reset_rx_done_out = out port Bool()
     val gtwiz_reset_qpll0reset_out = out port Bool()
 
+    val drpclk_in = in port Bool()
+    val drpen_in = in port Bool()
+    val drpwe_in = in port Bool()
+    val drpaddr_in = in port UInt(10 bits)
+    val drpdi_in = in port Bits(16 bits)
+    val drpdo_out = out port Bits(16 bits)
+    val drprdy_out = out port Bool()
+
+    val eyescantrigger_in = in port Bool()
+    val eyescandataerror_out = out port Bool()
+
+    val loopback_in = in port Bits(3 bits)
+
     val gtpowergood_out = out port Bool()
 
     val gtytxn_out = out port Bool()
