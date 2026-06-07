@@ -151,8 +151,7 @@ class TimingExtractorXdcCustom extends TimingExtractorListener {
 
   def findDriverCell(s: Any, destVar: String = "source"): String =
     // TODO: Only use direct port for toplevel
-    s"""set_property KEEP true [get_nets "${pathOf(s)}"]
-       |set net [get_nets "${pathOf(s)}"]
+    s"""set net [get_nets "${pathOf(s)}"]
        |set source_pins [get_pins -of_objects $$net -filter {IS_LEAF && DIRECTION == OUT}]
        |set $destVar [get_cells -of_objects $$source_pins]
        |""".stripMargin
@@ -166,7 +165,13 @@ class TimingExtractorXdcCustom extends TimingExtractorListener {
   }
 
   def pathOf(that: Any): String = that match {
-    case bt: BaseType => bt.getRtlPath()
+    case bt: BaseType => {
+      if (bt.getComponents() == Nil) {
+        bt.getName()
+      } else {
+        bt.getRtlPath()
+      }
+    }
   }
 
   // see https://docs.xilinx.com/r/en-US/ug835-vivado-tcl-commands/set_false_path
@@ -199,16 +204,14 @@ $sourceLocator|set_false_path$quiet$sourceOption -to [get_pins -regexp "${pathOf
   def writeMaxDelay(target: Any, source: Any, tag: crossClockMaxDelay): Unit = {
     // XXX: we cannot rely on the clock domain names since the toplevel does not have keep_hierarchy;
     //      must locate the clocks from the clock pins (*_reg/C) of the nets
-    val sourceClockLocator = if (!tag.useTargetClock) findClockPeriod(source, "src_clk_period") else ""
-    val maxDelay = f"expr {${tag.cycles} * $$${if (tag.useTargetClock) "dst_clk_period" else "src_clk_period"}}"
     writer.write(
       s"""
          |# Max delay path: $source -> $target
-$sourceClockLocator
          |${findClockPeriod(target, "dst_clk_period")}
+         |${findClockPeriod(source, "src_clk_period")}
          |set src  [get_cells -regexp "${pathOf(source)}$regMatch"]
          |set dest [get_pins  -regexp "${pathOf(target)}$regMatch/D"]
-         |set_max_delay -from $$src -to $$dest [$maxDelay] -datapath_only
+         |set_max_delay -from $$src -to $$dest [expr {${tag.cycles} * [expr min ($$src_clk_period, $$dst_clk_period)]}] -datapath_only
          |set_bus_skew  -from $$src -to $$dest $$dst_clk_period
          |""".stripMargin)
   }

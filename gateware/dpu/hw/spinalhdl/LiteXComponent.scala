@@ -211,13 +211,34 @@ case class QSFP() extends Component {
  */
 
 object QSFPVerilog extends App {
+  def addTags(c: Component) = {
+    c.walkComponents(cc => {
+      // Remove "keep_hierarchy" attributes
+      cc.removeTags(cc.getTags().filter {
+        case f: AttributeString => f.getName == "keep_hierarchy"
+        case _                  => false
+      })
+      // Add "keep" attributes to false path sources
+      cc.dslBody.walkStatements {
+        case s: SpinalTagReady =>
+          s.foreachTag {
+            case tag: crossClockFalsePath =>
+              tag.source.map { s => s.addAttribute(KeepAttribute.keep) }
+            case _ =>
+          }
+        case _ =>
+      }
+    })
+    c
+  }
+
   val config = SpinalConfig(
     targetDirectory = "hw/gen/synth",
     privateNamespace = true,
     genLineComments = true
   )
 
-  val report = config.generateVerilog(QSFP())
+  val report = config.generateVerilog(addTags(QSFP()))
   val extractor = new TimingExtractorXdcCustom
   TimingExtractorCustom(report, extractor)
   extractor.close()
