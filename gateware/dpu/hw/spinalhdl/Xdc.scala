@@ -160,7 +160,7 @@ class TimingExtractorXdcCustom extends TimingExtractorListener {
 
   def findClockPeriod(signal: Any, destVar: String = "clk_period"): String = {
     s"""set clk_pin [get_pins -regexp "${pathOf(signal)}$regMatch/C"]
-       |set clk [get_clocks -include_generated_clocks -of $$clk_pin]
+       |set clk [get_clocks -of $$clk_pin]
        |set $destVar [get_property -min PERIOD $$clk]""".stripMargin
   }
 
