@@ -11,7 +11,7 @@ case class DiffPair() extends Bundle {
   val n = Bool()
 }
 
-case class GTYClockGen() extends Component {
+case class GTYClockGen(cd_name: String) extends Component {
   val io = new Bundle {
     val source = in port GTYClockSource()
     val active = out port Bool()
@@ -27,24 +27,20 @@ case class GTYClockGen() extends Component {
   bufg.io.DIV := 0
   bufg.io.I := io.source.outclk
 
-  ClockDomain(bufg.io.O, async_reset, config = ClockDomainConfig(resetKind = ASYNC))(
-    io.active := BufferCC(True, False)
-  )
+  val domain = ClockDomain.internal(cd_name)
+  domain.clock := bufg.io.O
+  domain.reset := !io.active
 
-  val domain = ClockDomain(
-    bufg.io.O,
-    !io.active,
-    config = ClockDomainConfig(resetKind = SYNC)
-  )
+  io.active := !ResetCtrl.asyncAssertSyncDeassert(async_reset, domain)
 }
 
-case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, txClockDomain: ClockDomain) extends Component {
+case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, txClockDomain: ClockDomain, sysClockDomain: ClockDomain) extends Component {
   val io = new Bundle {
     // SerDes IO
     val gty_rx = in port DiffPair()
     val gty_tx = out port DiffPair()
 
-    // Reference clock QPLL
+    // Reference clock QPLL (control signals sync. to lane clock)
     val qpll = in port QPLLOutput()
     // Can ignore when sharing QPLL,
     // as long as the Lane driving it gets reset no later than the others
@@ -54,19 +50,19 @@ case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, t
     val rx_clock_source = out port GTYClockSource()
     val tx_clock_source = out port GTYClockSource()
 
-    // TX data bus
+    // TX data bus (synchronous to TX clock)
     // NOTE: Bit ordering is LSB-first, as in 802.3.
     // Bits 0 and 1 are the header, 2 to 65 are data.
     val tx = slave Stream(Block())
     val tx_running = out port Bool()
 
-    // RX data bus
+    // RX data bus (synchronous to RX clock)
     val rx = master Flow(Block())
     val rx_running = out port Bool()
 
     // Debug
-    val loopback = in port Bool()
-    val drp = slave(bus.wishbone.Wishbone(10, 16))
+    val loopback = in port Bool()  // Async
+    val drp = slave(bus.wishbone.Wishbone(10, 16))  // Synchronous to sysClockDomain
   }
 
   val gty = GTY(gtyModule, rxClk = rxClockDomain, txClk = txClockDomain)
@@ -143,64 +139,60 @@ case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, t
   io.qpll_reset := gty.io.gtwiz_reset_qpll0reset_out
 
   // Loopback
-  gty.io.loopback_in := B"3'b010"//Mux(io.loopback, B"3'b010", B"3'b000")
+  gty.io.loopback_in := Mux(io.loopback, B"3'b010", B"3'b000")
 
   // Eyescan
   gty.io.eyescantrigger_in := False
 
-  // DRP
-  val drp = new StateMachine {
-    val drp_en = Reg(Bool) init False
-    val drp_we = Reg(Bool) init False
-    val drp_ack = Reg(Bool) init False
+  case class DRPRequest(addr_width: Int, data_width: Int) extends Bundle {
+    val we = Bool()
+    val addr = UInt(addr_width bits)
+    val data = Bits(data_width bits)
+  }
+  val drpReq = StreamCCByToggle(DRPRequest(10, 16), sysClockDomain, this.clockDomain)
+  val drpRsp = StreamCCByToggle(Bits(16 bits), this.clockDomain, sysClockDomain)
 
-    io.drp.ACK := drp_ack
+  val drpLane = new Area {
+    // Ensure there is only one request in flight at a time.
+    // drpReq can only get a transfer if this is false, and it
+    // will remain true until drpRsp gets a transfer.
+    val ongoing = Reg(Bool) init False setWhen(drpReq.io.output.fire) clearWhen(drpRsp.io.input.fire)
+
     gty.io.drpclk_in := ClockDomain.current.readClockWire
-    gty.io.drpen_in := drp_en
-    gty.io.drpwe_in := drp_we
-    gty.io.drpaddr_in := io.drp.ADR
-    gty.io.drpdi_in := io.drp.DAT_MOSI
-    io.drp.DAT_MISO := gty.io.drpdo_out
 
-    drp_en := False
-    drp_we := False
-    drp_ack := False
-    val stateIdle: State = new State with EntryPoint {
-      whenIsActive {
-        when (io.drp.CYC && io.drp.STB) {
-          when (io.drp.WE) {
-            goto(stateWrite)
-          } otherwise {
-            goto(stateRead)
-          }
-        }
-      }
-    }
-    val stateWrite = new State {
-      onEntry {
-        drp_en := True
-        drp_we := True
-      }
-      whenIsActive {
-        when (gty.io.drprdy_out) {
-          drp_ack := True
-          goto(stateIdle)
-        }
-      }
-    }
-    val stateRead = new State {
-      onEntry {
-        drp_en := True
-      }
-      whenIsActive {
-        when (gty.io.drprdy_out) {
-          drp_ack := True
-          goto(stateIdle)
-        }
-      }
-    }
+    // Stream requests into DRP
+    drpReq.io.output.ready := !ongoing
+    gty.io.drpen_in := drpReq.io.output.fire
+    gty.io.drpaddr_in := drpReq.io.output.payload.addr
+    gty.io.drpdi_in := drpReq.io.output.payload.data
+    gty.io.drpwe_in := drpReq.io.output.payload.we
+
+    // Stream responses out of DRP
+    // NOTE: drprdy_out is only asserted for one cycle, so this assumes that
+    // drpRsp never overflows (which should be the case here since there's
+    // only ever zero or one request in flight).
+    drpRsp.io.input.payload := gty.io.drpdo_out
+    drpRsp.io.input.valid := gty.io.drprdy_out
   }
 
+  val drpSys = new ClockingArea(sysClockDomain) {
+    // Ensure there is only one request in flight at a time.
+    // drpReq can only get a transfer if this is false, and it
+    // will remain true until drpRsp gets a transfer.
+    val ongoing = Reg(Bool) init False setWhen(drpReq.io.input.fire) clearWhen(drpRsp.io.output.fire)
+    val busActive = io.drp.CYC && io.drp.STB
+
+    // Stream requests into CDC
+    drpReq.io.input.payload.addr := io.drp.ADR
+    drpReq.io.input.payload.data := io.drp.DAT_MOSI
+    drpReq.io.input.payload.we := io.drp.WE
+    drpReq.io.input.valid := busActive && !ongoing
+
+    // Stream responses out of CDC
+    drpRsp.io.output.ready := busActive
+    io.drp.ACK := drpRsp.io.output.fire
+    io.drp.DAT_MISO := drpRsp.io.output.payload
+  }
 
   this.definitionName = module
 }

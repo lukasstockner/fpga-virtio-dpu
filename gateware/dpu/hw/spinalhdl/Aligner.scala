@@ -152,9 +152,9 @@ case class Aligner(clocks: IndexedSeq[ClockDomain]) extends Component {
   val allReset = Reg(Bool())
 
   val lanes = io.lanes.zip(clocks).map({case (lane, clock) => 
-    val reset = BufferCC.withTag(allReset)
-    new ClockingArea(clock.copy(reset = clock.readResetWire | reset)) {
-      assert(ClockDomain.current.config.resetKind == SYNC)
+    val allResetSync = BufferCC.withTag(allReset).setCompositeName(lane, "allReset")
+    val laneReset = (clock.readResetWire | allResetSync).setCompositeName(lane, "reset")
+    new ClockingArea(clock.copy(reset = laneReset)) {
 
       // Each of these instantiates a full BRAM since we use a 66-bit port width,
       // so we have 512 entries available. We only really need 30ish (see below),

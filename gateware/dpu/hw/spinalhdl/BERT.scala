@@ -15,7 +15,7 @@ case class BERT() extends Component {
     val command_reset_pma = in port Bool()
   }
 
-  val txClockGen = GTYClockGen()
+  val txClockGen = GTYClockGen("tx")
   // NOTE: Clockgen can be shared across lanes - 802.3 specifies that all lanes
   // are on the same clock, merely with phase/skew differences (which the async
   // gearbox and alignment process take care of).
@@ -31,7 +31,7 @@ case class BERT() extends Component {
   val gtyCommon = GTYCommon()
   gtyCommon.io.qpll0_refclk := refClockBuffer.io.O
 
-  val rxClockGens = (0 until 4).map(_ => GTYClockGen())
+  val rxClockGens = (0 until 4).map(i => GTYClockGen("rx_" + i))
   val rxClockDomains = rxClockGens.map(_.domain)
 
   val lanes = (0 to 3).map(i => new Area {
@@ -49,7 +49,7 @@ case class BERT() extends Component {
     }
 
     val laneArea = new ResetArea(io.command_reset_pma, true) {
-      val lane = Lane(module, gtyModule, rxClockDomains(i), txClockDomain)
+      val lane = Lane(module, gtyModule, rxClockDomains(i), txClockDomain, null)
     }
     val lane = laneArea.lane
 

@@ -10,6 +10,7 @@ case class QSFP() extends Component {
     val ringbuf = RingBufferInterface()
 
     val drp_bus = slave(bus.wishbone.Wishbone(30, 32))
+    val lane_clk = in port Bool()  // 150Mhz! Re-config GTY IP if changed!
 
     val qsfp_refclk = in port DiffPair()
     val qsfp_rx = in port Vec.fill(4)(DiffPair())
@@ -21,8 +22,8 @@ case class QSFP() extends Component {
     val status_overflow = out port Bool()
 
     val status_qpll_lock = out port Bool()
-    val status_rx_clock_lock = out port Bits(12 bits)
-    val status_tx_clock_lock = out port Bits(3 bits)
+    val status_rx_clock = out port Bits(4 bits)
+    val status_tx_clock = out port Bool()
     val status_rx_running = out port Bits(4 bits)
     val status_tx_running = out port Bits(4 bits)
 
@@ -40,11 +41,23 @@ case class QSFP() extends Component {
     val control_loopback = in port Bool()
   }
 
-  val txClockGen = GTYClockGen()
+  val txClockGen = GTYClockGen("tx")
   // NOTE: Clockgen can be shared across lanes - 802.3 specifies that all lanes
   // are on the same clock, merely with phase/skew differences (which the async
   // gearbox and alignment process take care of).
   val txClockDomain = txClockGen.domain
+
+  // TODO: Also share this clock - 802.3 specifies that all lanes
+  // are on the same clock, merely with phase/skew differences (which the async
+  // gearbox and alignment process take care of).
+  val rxClockGens = (0 until 4).map(i => GTYClockGen("rx_" + i))
+  val rxClockDomains = rxClockGens.map(_.domain)
+
+  val laneClockDomain = new ClockDomain(io.lane_clk, Bool().setName("lane_reset").addAttribute(KeepAttribute.keep))
+  val laneReset = (ClockDomain.current.readResetWire | io.command_reset_pma)
+  laneClockDomain.reset := ResetCtrl.asyncAssertSyncDeassert(laneReset, laneClockDomain)
+
+  val sysClockDomain = ClockDomain.current
 
   // Buffer incoming 156.25MHz reference clock
   val refClockBuffer = IBUFDS_GTE4(2, 0)
@@ -53,14 +66,8 @@ case class QSFP() extends Component {
   refClockBuffer.io.CEB := False
 
   // Instantiate GTY_COMMON block, containing the QPLL
-  val gtyCommon = GTYCommon()
+  val gtyCommon = laneClockDomain(GTYCommon())
   gtyCommon.io.qpll0_refclk := refClockBuffer.io.O
-
-  // TODO: Also share this clock - 802.3 specifies that all lanes
-  // are on the same clock, merely with phase/skew differences (which the async
-  // gearbox and alignment process take care of).
-  val rxClockGens = (0 until 4).map(_ => GTYClockGen())
-  val rxClockDomains = rxClockGens.map(_.domain)
 
   val ring = RingBufferCC(Block(), 4, 512, txClockDomain, ClockDomain.current)
   ring.io.iface <> io.ringbuf
@@ -79,10 +86,7 @@ case class QSFP() extends Component {
       case 3 => "gty_qsfp_d"
     }
 
-    val laneArea = new ResetArea(io.command_reset_pma, true) {
-      val lane = Lane(module, gtyModule, rxClockDomains(i), txClockDomain)
-    }
-    val lane = laneArea.lane
+    val lane = laneClockDomain(Lane(module, gtyModule, rxClockDomains(i), txClockDomain, sysClockDomain))
 
     // Generate RX clock from CDR
     rxClockGens(i).io.source := lane.io.rx_clock_source
@@ -134,14 +138,14 @@ case class QSFP() extends Component {
     io.status_marker_lock(i) := BufferCC.withTag(lane.rx.aligned)
     io.status_block_lock(i) := BufferCC.withTag(lane.rx.locked)
     io.status_rx_running(i) := BufferCC.withTag(lane.lane.io.rx_running)
-    io.status_tx_running(i) := BufferCC.withTag(lane.lane.io.tx.valid)
-    io.status_rx_clock_lock(3*i+2 downto 3*i) := BufferCC.falsePath(rxClockGens(i).io.source.pma_done ## rxClockGens(i).io.source.prgdiv_done) ## BufferCC.withTag(rxClockGens(i).io.active)
+    io.status_tx_running(i) := BufferCC.withTag(lane.lane.io.tx_running)
+    io.status_rx_clock(i) := BufferCC.withTag(rxClockGens(i).io.active)
 
     io.counter_block_lock_for(i) := BufferCC.withTag(lane.rx.lockedFor)
     io.counter_marker_lock_for(i) := BufferCC.withTag(lane.rx.alignedFor)
   }
-  io.status_qpll_lock := BufferCC.falsePath(gtyCommon.io.qpll0.lock)
-  io.status_tx_clock_lock := BufferCC.falsePath(txClockGen.io.source.pma_done ## txClockGen.io.source.prgdiv_done) ## BufferCC.withTag(txClockGen.io.active)
+  io.status_qpll_lock := BufferCC(gtyCommon.io.qpll0.lock)
+  io.status_tx_clock := BufferCC.withTag(txClockGen.io.active)
   // Mux DRP bus
   val drp = WishboneDecoder(io.drp_bus, lanes.zipWithIndex.map({
     case (lane, i) => (lane.drp, MaskMapping(i * 0x400, 0xC00))
