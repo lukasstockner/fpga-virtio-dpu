@@ -7,6 +7,30 @@ case class Block() extends Bundle {
   val header = Bits(2 bits)
   val data = Bits(64 bits)
 
+  def isIdle(): Bool = {
+    this.header === B"2'b01" && this.data === B"64'x000000000000001E"
+  }
+
+  def isValidStart(): Bool = {
+    this.header === B"2'b01" && this.data === B"64'xd555555555555578"
+  }
+
+  def isOrderedSet(): Bool = {
+    this.header === B"2'b01" && this.data(63 downto 36) === B"28'x0" && this.data(7 downto 0) === B"8'x4B"
+  }
+
+  def isData(): Bool = {
+    this.header === B"2'b10"
+  }
+
+  def isTermination(): Bool = {
+    this.header === B"2'b01" && List(0x87, 0x99, 0xAA, 0xB4, 0xCC, 0xD2, 0xE1, 0xFF).map(this.data(7 downto 0) === B(_, 8 bits)).orR
+  }
+
+  def getTerminationRemainder(): UInt = {
+    this.data(6 downto 4).asUInt
+  }
+
   def idle(): Block = {
     this.header := B"2'b01"
     this.data := B"64'x000000000000001E"
