@@ -63,6 +63,12 @@ case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, t
     // Debug
     val loopback = in port Bool()  // Async
     val drp = slave(bus.wishbone.Wishbone(10, 16))  // Synchronous to sysClockDomain
+
+    // Eye scan commands (sync. to sysClockDomain)
+    val eye_align = in port Bool()
+    val eye_align_done = out port Bool()
+    val eye_poll = in port Bool()
+    val eye_poll_done = out port Bool()
   }
 
   val gty = GTY(gtyModule, rxClk = rxClockDomain, txClk = txClockDomain)
@@ -85,6 +91,8 @@ case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, t
     io.rx.valid := running && blockLock.io.locked
 
     io.rx_running := running
+
+    val resetDone = RegNext(gty.io.rxresetdone_out)
   }
 
   val tx = new ClockingArea(txClockDomain) {
@@ -152,7 +160,7 @@ case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, t
   val drpReq = StreamCCByToggle(DRPRequest(10, 16), sysClockDomain, this.clockDomain)
   val drpRsp = StreamCCByToggle(Bits(16 bits), this.clockDomain, sysClockDomain)
 
-  val drpLane = new Area {
+  val drp = new Area {
     // Ensure there is only one request in flight at a time.
     // drpReq can only get a transfer if this is false, and it
     // will remain true until drpRsp gets a transfer.
@@ -175,23 +183,138 @@ case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, t
     drpRsp.io.input.valid := gty.io.drprdy_out
   }
 
-  val drpSys = new ClockingArea(sysClockDomain) {
-    // Ensure there is only one request in flight at a time.
-    // drpReq can only get a transfer if this is false, and it
-    // will remain true until drpRsp gets a transfer.
-    val ongoing = Reg(Bool) init False setWhen(drpReq.io.input.fire) clearWhen(drpRsp.io.output.fire)
-    val busActive = io.drp.CYC && io.drp.STB
+  val sys = new ClockingArea(sysClockDomain) {
+    val drp = new StateMachine {
+      val busActive = io.drp.CYC && io.drp.STB
+      val resetDone = BufferCC.withTag(rx.resetDone)
 
-    // Stream requests into CDC
-    drpReq.io.input.payload.addr := io.drp.ADR
-    drpReq.io.input.payload.data := io.drp.DAT_MOSI
-    drpReq.io.input.payload.we := io.drp.WE
-    drpReq.io.input.valid := busActive && !ongoing
+      // Default connetions
+      drpReq.io.input.payload.addr := io.drp.ADR
+      drpReq.io.input.payload.data := io.drp.DAT_MOSI
+      drpReq.io.input.payload.we := io.drp.WE
+      io.drp.DAT_MISO := drpRsp.io.output.payload
 
-    // Stream responses out of CDC
-    drpRsp.io.output.ready := busActive
-    io.drp.ACK := drpRsp.io.output.fire
-    io.drp.DAT_MISO := drpRsp.io.output.payload
+      // Default states, gets asserted from within the FSM
+      drpReq.io.input.valid := False
+      drpRsp.io.output.ready := False
+      io.drp.ACK := False
+      io.eye_poll_done := False
+      io.eye_align_done := False
+
+      val stateIdle: State = new State with EntryPoint {
+        whenIsActive {
+          // when (io.eye_align) {
+          //   goto(stateAlignSendA)
+          // } else
+          when (busActive) {
+            drpReq.io.input.valid := True
+            when (drpReq.io.input.fire) {
+              goto(stateBusWait)
+            }
+          } elsewhen (io.eye_poll) {
+            // Override operation
+            drpReq.io.input.payload.addr := U"10'x253"
+            drpReq.io.input.payload.data := B(0)
+            drpReq.io.input.payload.we := False
+
+            drpReq.io.input.valid := True
+            when (drpReq.io.input.fire) {
+              goto(stateEyeWait)
+            }
+          }
+        }
+      }
+      val stateBusWait = new State {
+        whenIsActive {
+          drpRsp.io.output.ready := True
+          when (drpRsp.io.output.fire) {
+            io.drp.ACK := True
+            goto(stateIdle)
+          }
+        }
+      }
+      val stateEyeWait = new State {
+        whenIsActive {
+          drpRsp.io.output.ready := True
+          when (drpRsp.io.output.fire) {
+            // Check the eye state, pulse output if done
+            when (drpRsp.io.output.payload(0)) {
+              io.eye_poll_done := True
+            }
+            goto(stateIdle)
+          }
+        }
+      }
+      // val stateAlignSendA = new State {
+      //   whenIsActive {
+      //     // ES_HORZ_OFFSET = 0x880
+      //     drpReq.io.input.payload.addr := U"10'x04F"
+      //     drpReq.io.input.payload.data := B"16'x880F"
+      //     drpReq.io.input.payload.we := True
+
+      //     drpReq.io.input.valid := True
+      //     when (drpReq.io.input.fire) {
+      //       goto(stateAlignWaitA)
+      //     }
+      //   }
+      // }
+      // val stateAlignWaitA = new State {
+      //   whenIsActive {
+      //     drpRsp.io.output.ready := True
+      //     when (drpRsp.io.output.fire) {
+      //       goto(stateAlignPauseA)
+      //     }
+      //   }
+      // }
+      // val stateAlignPauseA = new StateDelay(3000) {
+      //   whenCompleted {
+      //     goto(stateAlignResetHigh)
+      //   }
+      // }
+      // val stateAlignResetHigh = new StateDelay(300) {
+      //   whenCompleted {
+      //     goto(stateAlignSendB)
+      //   }
+      // }
+      // val stateAlignSendB = new State {
+      //   whenIsActive {
+      //     // ES_HORZ_OFFSET = 0x880
+      //     drpReq.io.input.payload.addr := U"10'x04F"
+      //     drpReq.io.input.payload.data := B"16'x800F"
+      //     drpReq.io.input.payload.we := True
+
+      //     drpReq.io.input.valid := True
+      //     when (drpReq.io.input.fire) {
+      //       goto(stateAlignWaitB)
+      //     }
+      //   }
+      // }
+      // val stateAlignWaitB = new State {
+      //   whenIsActive {
+      //     drpRsp.io.output.ready := True
+      //     when (drpRsp.io.output.fire) {
+      //       goto(stateAlignPauseB)
+      //     }
+      //   }
+      // }
+      // val stateAlignPauseB = new StateDelay(3000) {
+      //   whenCompleted {
+      //     goto(stateAlignResetLow)
+      //   }
+      // }
+      // val stateAlignResetLow = new State {
+      //   whenIsActive {
+      //     when (resetDone.rise()) {
+      //       io.eye_align_done := True
+      //       goto(stateIdle)
+      //     }
+      //   }
+      // }
+      // gty.io.gtrxresetsel_in := isActive(stateAlignPauseA) || isActive(stateAlignResetHigh) || isActive(stateAlignSendB) || isActive(stateAlignWaitB) || isActive(stateAlignPauseB) || isActive(stateAlignResetLow)
+      // gty.io.eyescanreset_in := isActive(stateAlignResetHigh) || isActive(stateAlignSendB) || isActive(stateAlignWaitB) || isActive(stateAlignPauseB)
+      gty.io.eyescanreset_in := False
+      gty.io.gtrxresetsel_in := False
+    }
   }
 
   this.definitionName = module

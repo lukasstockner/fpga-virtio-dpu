@@ -59,6 +59,10 @@ case class GTY(module: String, rxClk: ClockDomain, txClk: ClockDomain)
     val rxpmaresetdone_out = out port Bool()
     val rxprgdivresetdone_out = out port Bool()
 
+    val eyescanreset_in = in port Bool()
+    val gtrxresetsel_in = in port Bool()
+    val rxresetdone_out = out port Bool()
+
     val txdata_in = in port Bits(128 bits)
     val txheader_in = in port Bits(6 bits)
     val txsequence_in = in port Bits(7 bits)
@@ -77,7 +81,8 @@ case class GTY(module: String, rxClk: ClockDomain, txClk: ClockDomain)
     io.rxheadervalid_out,
     io.rxstartofseq_out,
     io.rxgearboxslip_in,
-    io.gtwiz_reset_rx_done_out
+    io.gtwiz_reset_rx_done_out,
+    io.rxresetdone_out,
   )
 
   // Signals that are synchronous to TXUSRCLK2

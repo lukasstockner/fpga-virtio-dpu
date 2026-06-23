@@ -37,6 +37,11 @@ case class QSFP() extends Component {
 
     val command_reset_pma = in port Bool()
     val command_transmit_packet = in port Bool()
+    val command_eye_poll = in port Bits(4 bits)
+    val command_eye_align = in port Bits(4 bits)
+
+    val done_eye_poll = out port Bits(4 bits)
+    val done_eye_align = out port Bits(4 bits)
 
     val control_loopback = in port Bool()
   }
@@ -132,6 +137,12 @@ case class QSFP() extends Component {
     val drp = new Wishbone(io.drp_bus.config)
     WishboneAdapter(drp, lane.io.drp, true, true, false)
     lane.io.loopback := io.control_loopback
+
+    // Hook up eye
+    lane.io.eye_poll := io.command_eye_poll(i)
+    lane.io.eye_align := io.command_eye_align(i)
+    io.done_eye_poll(i) := lane.io.eye_poll_done
+    io.done_eye_align(i) := lane.io.eye_align_done
   })
   // Synchronize status into system clock domain
   for ((lane, i) <- lanes.zipWithIndex) {

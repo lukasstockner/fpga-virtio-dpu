@@ -155,7 +155,7 @@
         "RX_CC_VAL_1_3": [ { "value": "00000000", "resolve_type": "user", "enabled": false, "usage": "all" } ],
         "RX_CC_K_1_3": [ { "value": "false", "resolve_type": "user", "format": "bool", "enabled": false, "usage": "all" } ],
         "RX_CC_DISP_1_3": [ { "value": "false", "resolve_type": "user", "format": "bool", "enabled": false, "usage": "all" } ],
-        "ENABLE_OPTIONAL_PORTS": [ { "value": "drpaddr_in drpclk_in drpdi_in drpen_in drpwe_in eyescantrigger_in loopback_in drpdo_out drprdy_out eyescandataerror_out", "value_src": "user", "resolve_type": "user", "usage": "all" } ],
+        "ENABLE_OPTIONAL_PORTS": [ { "value": "drpaddr_in drpclk_in drpdi_in drpen_in drpwe_in eyescanreset_in eyescantrigger_in gtrxresetsel_in loopback_in drpdo_out drprdy_out eyescandataerror_out rxresetdone_out", "value_src": "user", "resolve_type": "user", "usage": "all" } ],
         "RX_REFCLK_SOURCE": [ { "value": "X0Y4 clk1", "value_src": "user", "resolve_type": "user", "usage": "all" } ],
         "TX_REFCLK_SOURCE": [ { "value": "X0Y4 clk1", "value_src": "user", "resolve_type": "user", "usage": "all" } ],
         "RX_RECCLK_OUTPUT": [ { "value": "", "resolve_type": "user", "usage": "all" } ],
@@ -170,7 +170,7 @@
         "PRESET": [ { "value": "GTY-10GBASE-R", "value_src": "user", "resolve_type": "user", "usage": "all" } ],
         "INTERNAL_PRESET": [ { "value": "10GBASE-R", "resolve_type": "user", "usage": "all" } ],
         "INTERNAL_PORT_USAGE_UPDATED": [ { "value": "0", "resolve_type": "generated", "format": "long", "enabled": false, "usage": "all" } ],
-        "INTERNAL_PORT_ENABLEMENT_UPDATED": [ { "value": "53", "resolve_type": "generated", "format": "long", "enabled": false, "usage": "all" } ],
+        "INTERNAL_PORT_ENABLEMENT_UPDATED": [ { "value": "54", "resolve_type": "generated", "format": "long", "enabled": false, "usage": "all" } ],
         "INTERNAL_CHANNEL_SITES_UPDATED": [ { "value": "1", "resolve_type": "generated", "format": "long", "enabled": false, "usage": "all" } ],
         "INTERNAL_CHANNEL_COLUMN_LOC_MAX": [ { "value": "96", "resolve_type": "generated", "format": "long", "enabled": false, "usage": "all" } ],
         "INTERNAL_RX_COMMA_PRESET_UPDATE": [ { "value": "11", "resolve_type": "generated", "format": "long", "enabled": false, "usage": "all" } ],
@@ -865,7 +865,9 @@
         "drpdi_in": [ { "direction": "in", "size_left": "15", "size_right": "0", "driver_value": "0x0000" } ],
         "drpen_in": [ { "direction": "in", "size_left": "0", "size_right": "0", "driver_value": "0x0" } ],
         "drpwe_in": [ { "direction": "in", "size_left": "0", "size_right": "0", "driver_value": "0x0" } ],
+        "eyescanreset_in": [ { "direction": "in", "size_left": "0", "size_right": "0", "driver_value": "0x0" } ],
         "eyescantrigger_in": [ { "direction": "in", "size_left": "0", "size_right": "0", "driver_value": "0x0" } ],
+        "gtrxresetsel_in": [ { "direction": "in", "size_left": "0", "size_right": "0", "driver_value": "0x0" } ],
         "gtyrxn_in": [ { "direction": "in", "size_left": "0", "size_right": "0", "driver_value": "0" } ],
         "gtyrxp_in": [ { "direction": "in", "size_left": "0", "size_right": "0", "driver_value": "0" } ],
         "loopback_in": [ { "direction": "in", "size_left": "2", "size_right": "0", "driver_value": "0x0" } ],
@@ -894,6 +896,7 @@
         "rxoutclk_out": [ { "direction": "out", "size_left": "0", "size_right": "0", "driver_value": "0" } ],
         "rxpmaresetdone_out": [ { "direction": "out", "size_left": "0", "size_right": "0", "driver_value": "0" } ],
         "rxprgdivresetdone_out": [ { "direction": "out", "size_left": "0", "size_right": "0", "driver_value": "0" } ],
+        "rxresetdone_out": [ { "direction": "out", "size_left": "0", "size_right": "0", "driver_value": "0" } ],
         "rxstartofseq_out": [ { "direction": "out", "size_left": "1", "size_right": "0", "driver_value": "0" } ],
         "txoutclk_out": [ { "direction": "out", "size_left": "0", "size_right": "0", "driver_value": "0" } ],
         "txpmaresetdone_out": [ { "direction": "out", "size_left": "0", "size_right": "0", "driver_value": "0" } ],
@@ -901,5 +904,5 @@
       }
     }
   },
-  "checksum": "1f5821fc"
+  "checksum": "b828f35c"
 }
