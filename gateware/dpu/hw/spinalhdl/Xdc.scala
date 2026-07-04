@@ -62,6 +62,7 @@ object TimingExtractorCustom {
     case bt : BaseType if bt.isReg => bt.clockDomain
     case bt : BaseType if bt.isComb => bt.getTag(classOf[ClockDomainTag]) match {
       case Some(tag) => tag.clockDomain
+      case _ => null
     }
     case p : MemReadSync => p.clockDomain
   }
@@ -115,26 +116,6 @@ object TimingExtractorCustom {
 
   def crossClockFalsePath(target: Statement, falsePathTag: crossClockFalsePath, listener : TimingExtractorListener): Unit = {
     listener.writeFalsePath(target, falsePathTag)
-//    val resetIsDriver = falsePathTag.destType == TimingEndpointType.RESET
-//
-//    var sources = mutable.LinkedHashSet[Any]()
-//    target match {
-//      case target : BaseType => {
-//        falsePathTag.destType match {
-//          case TimingEndpointType.DATA => AnalysisUtils.seekNonCombDrivers(target) (sources.add)
-//          case TimingEndpointType.RESET => {
-//            assert(target.isReg)
-//            if(target.hasInit) {
-//              if (target.clockDomain.reset != null) AnalysisUtils.seekNonCombDriversFromSelf(target.clockDomain.reset)(sources.add)
-//              if (target.clockDomain.softReset != null) AnalysisUtils.seekNonCombDriversFromSelf(target.clockDomain.softReset)(sources.add)
-//            }
-//          }
-//        }
-//      }
-//    }
-
-//    if(sources.isEmpty) println(s"??? no source found for $target while writeFalsePath")
-//    for(source <- sources; if isCrossClock(target, source)) listener.writeFalsePath(target, source, falsePathTag)
   }
 }
 
@@ -152,7 +133,7 @@ class TimingExtractorXdcCustom extends TimingExtractorListener {
   def findDriverCell(s: Any, destVar: String = "source"): String =
     // TODO: Only use direct port for toplevel
     s"""set net [get_nets "${pathOf(s)}"]
-       |set source_pins [get_pins -of_objects $$net -filter {IS_LEAF && DIRECTION == OUT}]
+       |set source_pins [get_pins -of_objects $$net -filter {IS_LEAF && DIRECTION == OUT} -leaf]
        |set $destVar [get_cells -of_objects $$source_pins]
        |""".stripMargin
     // s"""set $destVar [get_ports "$s"]
