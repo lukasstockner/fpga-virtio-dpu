@@ -42,7 +42,7 @@ case class NICPortDone() extends Bundle {
 
 case class NICPort() extends Component {
   val io = new Bundle {
-    val lane_clk = in port Bool() // 150Mhz! Re-config GTY IP if changed!
+    val lane_clk = in port Bool() // 100Mhz! Re-config GTY IP if changed!
 
     val qsfp_refclk = in port DiffPair()
     val qsfp_rx = in port Vec.fill(4)(DiffPair())
