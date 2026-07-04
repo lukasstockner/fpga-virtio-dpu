@@ -7,12 +7,14 @@ import spinal.lib.bus.misc.MaskMapping
 
 case class Status() extends Bundle {
   val nic = NICPortStatus()
+  val pcie = PCIeStatus()
 }
 
 case class Commands() extends Bundle {
   val nic_reset_pma = Bool()
   val nic_transmit_packet = Bool()
   val eye_poll = Bits(8 bits)
+  val cfg_read_pop = Bool()
 }
 
 case class Done() extends Bundle {
@@ -27,6 +29,11 @@ case class QSFP() extends Component {
     val qsfp_refclk = in port DiffPair()
     val qsfp_rx = in port Vec.fill(4)(DiffPair())
     val qsfp_tx = out port Vec.fill(4)(DiffPair())
+
+    val pcie_refclk = in port DiffPair()
+    val pcie_rx = in port Vec.fill(4)(DiffPair())
+    val pcie_tx = out port Vec.fill(4)(DiffPair())
+    val pcie_reset_n = in port Bool()
 
     val status = out port Status()
     val counters = out port NICPortCounters()
@@ -46,10 +53,19 @@ case class QSFP() extends Component {
   nicPort.io.commands.reset_pma <> io.commands.nic_reset_pma
   nicPort.io.commands.transmit_packet <> io.commands.nic_transmit_packet
 
+  val pcie = new Pcie();
+  pcie.io.slot_rx <> io.pcie_rx
+  pcie.io.slot_tx <> io.pcie_tx
+  pcie.io.slot_clk <> io.pcie_refclk
+  pcie.io.slot_rst_n <> io.pcie_reset_n
+  pcie.io.drp_clk <> io.lane_clk
+  pcie.io.status <> io.status.pcie
+  pcie.io.commands.cfg_space_pop <> io.commands.cfg_read_pop
+
   // Mux DRP bus
-  val drpPorts = nicPort.io.drp
-  val eyeCmd = nicPort.io.commands.eye_poll.asBools
-  val eyeDone = nicPort.io.done.eye_poll.asBools
+  val drpPorts = nicPort.io.drp ++ pcie.io.drp
+  val eyeCmd = nicPort.io.commands.eye_poll.asBools ++ pcie.io.commands.eye_poll.asBools
+  val eyeDone = nicPort.io.done.eye_poll.asBools ++ pcie.io.done.eye_poll.asBools
   val drpNativePorts = Vec.fill(drpPorts.length)(new Wishbone(io.drp_bus.config))
   for (i <- 0 until drpPorts.length) {
     val adapter = WishboneAdapter(drpNativePorts(i), drpPorts(i), true, true, false)
