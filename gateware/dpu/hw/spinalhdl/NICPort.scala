@@ -1,0 +1,228 @@
+package loopback
+
+import spinal.core._
+import spinal.lib._
+
+case class NICPortControl() extends Bundle {
+  val loopback = Bool()
+}
+
+case class NICPortStatus() extends Bundle {
+  val block_lock = Bits(4 bits)
+  val marker_lock = Bits(4 bits)
+  val aligned = Bool()
+  val overflow = Bool()
+
+  val qpll_lock = Bool()
+  val rx_clock = Bits(4 bits)
+  val tx_clock = Bool()
+  val rx_running = Bits(4 bits)
+  val tx_running = Bits(4 bits)
+}
+
+case class NICPortCounters() extends Bundle {
+  val block_lock_for = Vec.fill(4)(UInt(48 bits))
+  val marker_lock_for = Vec.fill(4)(UInt(48 bits))
+  val aligned_for = UInt(48 bits)
+  val idle_blocks = UInt(64 bits)
+  val ordered_blocks = UInt(64 bits)
+  val packet_blocks = UInt(64 bits)
+  val invalid_blocks = UInt(64 bits)
+}
+
+case class NICPortCommands() extends Bundle {
+  val reset_pma = Bool()
+  val transmit_packet = Bool()
+  val eye_poll = Bits(4 bits)
+}
+
+case class NICPortDone() extends Bundle {
+  val eye_poll = Bits(4 bits)
+}
+
+case class NICPort() extends Component {
+  val io = new Bundle {
+    val lane_clk = in port Bool() // 150Mhz! Re-config GTY IP if changed!
+
+    val qsfp_refclk = in port DiffPair()
+    val qsfp_rx = in port Vec.fill(4)(DiffPair())
+    val qsfp_tx = out port Vec.fill(4)(DiffPair())
+
+    val drp = Vec.fill(4)(slave(bus.wishbone.Wishbone(10, 16)))
+
+    val status = out port NICPortStatus()
+    val counters = out port NICPortCounters()
+    val control = in port NICPortControl()
+    val commands = in port NICPortCommands()
+    val done = out port NICPortDone()
+  }
+
+  val txClockGen = GTYClockGen("tx")
+  // NOTE: Clockgen can be shared across lanes - 802.3 specifies that all lanes
+  // are on the same clock, merely with phase/skew differences (which the async
+  // gearbox and alignment process take care of).
+  val cdTX = txClockGen.domain
+
+  // TODO: Also share this clock - 802.3 specifies that all lanes
+  // are on the same clock, merely with phase/skew differences (which the async
+  // gearbox and alignment process take care of).
+  val rxClockGens = (0 until 4).map(i => GTYClockGen("rx_" + i))
+  val cdRX = rxClockGens.map(_.domain)
+
+  val cdLane = new ClockDomain(
+    io.lane_clk,
+    Bool().setName("lane_reset").addAttribute(KeepAttribute.keep)
+  )
+  val laneReset = (ClockDomain.current.readResetWire | io.commands.reset_pma)
+  cdLane.reset := ResetCtrl.asyncAssertSyncDeassert(laneReset, cdLane)
+
+  val cdSys = ClockDomain.current
+
+  // Buffer incoming 156.25MHz reference clock
+  val refClockBuffer = IBUFDS_GTE4(2, 0)
+  refClockBuffer.io.I := io.qsfp_refclk.p
+  refClockBuffer.io.IB := io.qsfp_refclk.n
+  refClockBuffer.io.CEB := False
+
+  // Instantiate GTY_COMMON block, containing the QPLL
+  val gtyCommon = cdLane(GTYCommon())
+  gtyCommon.io.qpll0_refclk := refClockBuffer.io.O
+
+  val lanes = (0 to 3).map(i =>
+    new Area {
+      val module = i match {
+        case 0 => "LaneA"
+        case 1 => "LaneB"
+        case 2 => "LaneC"
+        case 3 => "LaneD"
+      }
+      val gtyModule = i match {
+        case 0 => "gty_qsfp_a"
+        case 1 => "gty_qsfp_b"
+        case 2 => "gty_qsfp_c"
+        case 3 => "gty_qsfp_d"
+      }
+
+      val lane = cdLane(Lane(module, gtyModule, cdRX(i), cdTX, cdSys))
+
+      // Generate RX clock from CDR
+      rxClockGens(i).io.source := lane.io.rx_clock_source
+      // Supply reference clock
+      lane.io.qpll := gtyCommon.io.qpll0
+      if (i == 0) {
+        // Generate TX logic clock from lane A
+        txClockGen.io.source := lane.io.tx_clock_source
+        // Control QPLL from lane A's reset block
+        gtyCommon.io.qpll0_reset := lane.io.qpll_reset
+      }
+
+      // Hook up SerDes lanes
+      lane.io.gty_rx := io.qsfp_rx(i)
+      io.qsfp_tx(i) := lane.io.gty_tx
+
+      // Perform block and alignment locking on this lane
+      val rx = new ClockingArea(cdRX(i)) {
+        // 66b block locking
+        val locked = RegNext(lane.io.rx.valid)
+
+        val lockedFor = Reg(UInt(48 bits))
+        when(locked) {
+          lockedFor := lockedFor + 1
+        } otherwise {
+          lockedFor := 0
+        }
+
+        // Alignment marker locking
+        val markerLock = MarkerLock(16383)
+        markerLock.io.input << lane.io.rx
+        val aligned = RegNext(markerLock.io.output.locked)
+
+        val alignedFor = Reg(UInt(48 bits))
+        when(aligned) {
+          alignedFor := alignedFor + 1
+        } otherwise {
+          alignedFor := 0
+        }
+      }
+
+      // Hook up debug ports
+      lane.io.drp <> io.drp(i)
+      lane.io.loopback := io.control.loopback
+
+      // Hook up eye
+      lane.io.eye_poll := io.commands.eye_poll(i)
+      io.done.eye_poll(i) := lane.io.eye_poll_done
+    }
+  )
+
+  val rx = new ClockingArea(cdTX) {
+    // Lane aligner
+    val aligner = Aligner(cdRX)
+    for ((alignerLane, lane) <- aligner.io.lanes.zip(lanes)) {
+      alignerLane := lane.rx.markerLock.io.output
+    }
+    val aligned = aligner.io.locked
+
+    // Aligner status
+    val alignedFor = Reg(UInt(48 bits))
+    when(aligned) {
+      alignedFor := alignedFor + 1
+    } otherwise {
+      alignedFor := 0
+    }
+
+    val resetArea = new ResetArea(!aligned, true) {
+      val decoder = WideRxDecoder()
+      decoder.io.input << aligner.io.output
+
+      // TODO: Actually do something with the received blocks
+      decoder.io.pushBlocks.ready := True
+    }
+    val decoder = resetArea.decoder
+  }
+
+  val toggleTransmitPacket = Reg(Bool).toggleWhen(io.commands.transmit_packet)
+  val tx = new ClockingArea(cdTX) {
+    val commandTransmitPacket = BufferCC.withTag(toggleTransmitPacket).edge()
+
+    // Generate 66b blocks
+    val transmitter = PacketTransmitter()
+    transmitter.io.sendPacket := commandTransmitPacket
+
+    // Scramble and insert alignment
+    val encoder = WideEncoder(14 bits)
+    encoder.io.input << transmitter.io.output
+
+    // Split blocks across lanes
+    val streams = StreamFork(encoder.io.output, 4, true)
+    for (((lane, stream), i) <- lanes.zip(streams).zipWithIndex) {
+      lane.lane.io.tx << stream.map(_(i))
+    }
+  }
+
+  // Synchronize status into system clock domain
+  for ((lane, i) <- lanes.zipWithIndex) {
+    io.status.marker_lock(i) := BufferCC.withTag(lane.rx.aligned)
+    io.status.block_lock(i) := BufferCC.withTag(lane.rx.locked)
+    io.status.rx_running(i) := BufferCC.withTag(lane.lane.io.rx_running)
+    io.status.tx_running(i) := BufferCC.withTag(lane.lane.io.tx_running)
+    io.status.rx_clock(i) := BufferCC.withTag(rxClockGens(i).io.active)
+
+    io.counters.block_lock_for(i) := BufferCC.withTag(lane.rx.lockedFor)
+    io.counters.marker_lock_for(i) := BufferCC.withTag(lane.rx.alignedFor)
+  }
+  io.status.qpll_lock := BufferCC(gtyCommon.io.qpll0.lock)
+  io.status.tx_clock := BufferCC.withTag(txClockGen.io.active)
+  io.status.aligned := BufferCC.withTag(rx.aligned)
+  io.status.overflow := BufferCC.withTag(rx.aligner.io.overflow)
+
+  // Synchronize counters into system clock domain
+  // Note: This is technically not 100% safe since individual bits might
+  // be skewed by a clock cycle, but the counters are purely diagnostic
+  // so whatever.
+  io.counters.aligned_for := BufferCC.withTag(rx.alignedFor)
+  io.counters.idle_blocks := BufferCC.withTag(rx.decoder.io.idleBlocks)
+  io.counters.ordered_blocks := BufferCC.withTag(rx.decoder.io.orderedBlocks)
+  io.counters.packet_blocks := BufferCC.withTag(rx.decoder.io.packetBlocks)
+  io.counters.invalid_blocks := BufferCC.withTag(rx.decoder.io.invalidBlocks)
+}

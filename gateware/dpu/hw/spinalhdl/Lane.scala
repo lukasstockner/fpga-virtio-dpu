@@ -6,11 +6,6 @@ import spinal.lib.fsm._
 import spinal.lib.eda.xilinx.TimingExtractorXdc
 import spinal.lib.eda.TimingExtractor
 
-case class DiffPair() extends Bundle {
-  val p = Bool()
-  val n = Bool()
-}
-
 case class GTYClockGen(cd_name: String) extends Component {
   val io = new Bundle {
     val source = in port GTYClockSource()
@@ -65,8 +60,6 @@ case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, t
     val drp = slave(bus.wishbone.Wishbone(10, 16))  // Synchronous to sysClockDomain
 
     // Eye scan commands (sync. to sysClockDomain)
-    val eye_align = in port Bool()
-    val eye_align_done = out port Bool()
     val eye_poll = in port Bool()
     val eye_poll_done = out port Bool()
   }
@@ -151,170 +144,28 @@ case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, t
 
   // Eyescan
   gty.io.eyescantrigger_in := False
+  gty.io.drpclk_in := ClockDomain.current.readClockWire
+  // TODO: Get realignment procedure to work
+  gty.io.eyescanreset_in := False
+  gty.io.gtrxresetsel_in := False
 
-  case class DRPRequest(addr_width: Int, data_width: Int) extends Bundle {
-    val we = Bool()
-    val addr = UInt(addr_width bits)
-    val data = Bits(data_width bits)
-  }
-  val drpReq = StreamCCByToggle(DRPRequest(10, 16), sysClockDomain, this.clockDomain)
-  val drpRsp = StreamCCByToggle(Bits(16 bits), this.clockDomain, sysClockDomain)
+  val cdLane = this.clockDomain
+  sysClockDomain {
+    val bridge = DrpBridge(cdLane, 10, 16)
 
-  val drp = new Area {
-    // Ensure there is only one request in flight at a time.
-    // drpReq can only get a transfer if this is false, and it
-    // will remain true until drpRsp gets a transfer.
-    val ongoing = Reg(Bool) init False setWhen(drpReq.io.output.fire) clearWhen(drpRsp.io.input.fire)
+    bridge.io.wishbone <> io.drp
 
-    gty.io.drpclk_in := ClockDomain.current.readClockWire
+    bridge.io.drprdy <> gty.io.drprdy_out
+    bridge.io.drpen <> gty.io.drpen_in
+    bridge.io.drpwe <> gty.io.drpwe_in
+    bridge.io.drpaddr <> gty.io.drpaddr_in
+    bridge.io.drpdo <> gty.io.drpdo_out
+    bridge.io.drpdi <> gty.io.drpdi_in
 
-    // Stream requests into DRP
-    drpReq.io.output.ready := !ongoing
-    gty.io.drpen_in := drpReq.io.output.fire
-    gty.io.drpaddr_in := drpReq.io.output.payload.addr
-    gty.io.drpdi_in := drpReq.io.output.payload.data
-    gty.io.drpwe_in := drpReq.io.output.payload.we
-
-    // Stream responses out of DRP
-    // NOTE: drprdy_out is only asserted for one cycle, so this assumes that
-    // drpRsp never overflows (which should be the case here since there's
-    // only ever zero or one request in flight).
-    drpRsp.io.input.payload := gty.io.drpdo_out
-    drpRsp.io.input.valid := gty.io.drprdy_out
-  }
-
-  val sys = new ClockingArea(sysClockDomain) {
-    val drp = new StateMachine {
-      val busActive = io.drp.CYC && io.drp.STB
-      val resetDone = BufferCC.withTag(rx.resetDone)
-
-      // Default connetions
-      drpReq.io.input.payload.addr := io.drp.ADR
-      drpReq.io.input.payload.data := io.drp.DAT_MOSI
-      drpReq.io.input.payload.we := io.drp.WE
-      io.drp.DAT_MISO := drpRsp.io.output.payload
-
-      // Default states, gets asserted from within the FSM
-      drpReq.io.input.valid := False
-      drpRsp.io.output.ready := False
-      io.drp.ACK := False
-      io.eye_poll_done := False
-      io.eye_align_done := False
-
-      val stateIdle: State = new State with EntryPoint {
-        whenIsActive {
-          // when (io.eye_align) {
-          //   goto(stateAlignSendA)
-          // } else
-          when (busActive) {
-            drpReq.io.input.valid := True
-            when (drpReq.io.input.fire) {
-              goto(stateBusWait)
-            }
-          } elsewhen (io.eye_poll) {
-            // Override operation
-            drpReq.io.input.payload.addr := U"10'x253"
-            drpReq.io.input.payload.data := B(0)
-            drpReq.io.input.payload.we := False
-
-            drpReq.io.input.valid := True
-            when (drpReq.io.input.fire) {
-              goto(stateEyeWait)
-            }
-          }
-        }
-      }
-      val stateBusWait = new State {
-        whenIsActive {
-          drpRsp.io.output.ready := True
-          when (drpRsp.io.output.fire) {
-            io.drp.ACK := True
-            goto(stateIdle)
-          }
-        }
-      }
-      val stateEyeWait = new State {
-        whenIsActive {
-          drpRsp.io.output.ready := True
-          when (drpRsp.io.output.fire) {
-            // Check the eye state, pulse output if done
-            when (drpRsp.io.output.payload(0)) {
-              io.eye_poll_done := True
-            }
-            goto(stateIdle)
-          }
-        }
-      }
-      // val stateAlignSendA = new State {
-      //   whenIsActive {
-      //     // ES_HORZ_OFFSET = 0x880
-      //     drpReq.io.input.payload.addr := U"10'x04F"
-      //     drpReq.io.input.payload.data := B"16'x880F"
-      //     drpReq.io.input.payload.we := True
-
-      //     drpReq.io.input.valid := True
-      //     when (drpReq.io.input.fire) {
-      //       goto(stateAlignWaitA)
-      //     }
-      //   }
-      // }
-      // val stateAlignWaitA = new State {
-      //   whenIsActive {
-      //     drpRsp.io.output.ready := True
-      //     when (drpRsp.io.output.fire) {
-      //       goto(stateAlignPauseA)
-      //     }
-      //   }
-      // }
-      // val stateAlignPauseA = new StateDelay(3000) {
-      //   whenCompleted {
-      //     goto(stateAlignResetHigh)
-      //   }
-      // }
-      // val stateAlignResetHigh = new StateDelay(300) {
-      //   whenCompleted {
-      //     goto(stateAlignSendB)
-      //   }
-      // }
-      // val stateAlignSendB = new State {
-      //   whenIsActive {
-      //     // ES_HORZ_OFFSET = 0x880
-      //     drpReq.io.input.payload.addr := U"10'x04F"
-      //     drpReq.io.input.payload.data := B"16'x800F"
-      //     drpReq.io.input.payload.we := True
-
-      //     drpReq.io.input.valid := True
-      //     when (drpReq.io.input.fire) {
-      //       goto(stateAlignWaitB)
-      //     }
-      //   }
-      // }
-      // val stateAlignWaitB = new State {
-      //   whenIsActive {
-      //     drpRsp.io.output.ready := True
-      //     when (drpRsp.io.output.fire) {
-      //       goto(stateAlignPauseB)
-      //     }
-      //   }
-      // }
-      // val stateAlignPauseB = new StateDelay(3000) {
-      //   whenCompleted {
-      //     goto(stateAlignResetLow)
-      //   }
-      // }
-      // val stateAlignResetLow = new State {
-      //   whenIsActive {
-      //     when (resetDone.rise()) {
-      //       io.eye_align_done := True
-      //       goto(stateIdle)
-      //     }
-      //   }
-      // }
-      // gty.io.gtrxresetsel_in := isActive(stateAlignPauseA) || isActive(stateAlignResetHigh) || isActive(stateAlignSendB) || isActive(stateAlignWaitB) || isActive(stateAlignPauseB) || isActive(stateAlignResetLow)
-      // gty.io.eyescanreset_in := isActive(stateAlignResetHigh) || isActive(stateAlignSendB) || isActive(stateAlignWaitB) || isActive(stateAlignPauseB)
-      gty.io.eyescanreset_in := False
-      gty.io.gtrxresetsel_in := False
-    }
+    bridge.io.poll_active := io.eye_poll
+    bridge.io.poll_addr := U"10'x253"
+    // Check the eye state, pulse output if done
+    io.eye_poll_done := bridge.io.poll_valid && bridge.io.wishbone.DAT_MISO(0)
   }
 
   this.definitionName = module
