@@ -279,10 +279,10 @@
         "pf0_sriov_bar3_enabled": [ { "value": "false", "resolve_type": "user", "enabled": false, "usage": "all" } ],
         "pf1_sriov_bar5_prefetchable": [ { "value": "false", "resolve_type": "user", "usage": "all" } ],
         "pf0_sriov_bar2_type": [ { "value": "Memory", "value_src": "user", "resolve_type": "user", "usage": "all" } ],
-        "vendor_id": [ { "value": "1AF5", "value_src": "user", "resolve_type": "user", "usage": "all" } ],
-        "pf1_vendor_id": [ { "value": "1AF5", "resolve_type": "user", "enabled": false, "usage": "all" } ],
-        "pf2_vendor_id": [ { "value": "1AF5", "resolve_type": "user", "enabled": false, "usage": "all" } ],
-        "pf3_vendor_id": [ { "value": "1AF5", "resolve_type": "user", "enabled": false, "usage": "all" } ],
+        "vendor_id": [ { "value": "1AF4", "value_src": "user", "resolve_type": "user", "usage": "all" } ],
+        "pf1_vendor_id": [ { "value": "1AF4", "resolve_type": "user", "enabled": false, "usage": "all" } ],
+        "pf2_vendor_id": [ { "value": "1AF4", "resolve_type": "user", "enabled": false, "usage": "all" } ],
+        "pf3_vendor_id": [ { "value": "1AF4", "resolve_type": "user", "enabled": false, "usage": "all" } ],
         "pf0_tphr_enable": [ { "value": "true", "value_src": "user", "resolve_type": "user", "usage": "all" } ],
         "pf0_tphr_cap_int_vec_mode": [ { "value": "true", "resolve_type": "user", "enabled": false, "usage": "all" } ],
         "pf0_tphr_cap_dev_specific_mode": [ { "value": "false", "resolve_type": "user", "enabled": false, "usage": "all" } ],
@@ -715,7 +715,7 @@
         "PF0_BAR5_CONTROL": [ { "value": "0x0", "resolve_type": "generated", "format": "bitString", "usage": "all" } ],
         "PF0_CAPABILITY_POINTER": [ { "value": "0x40", "resolve_type": "generated", "format": "bitString", "usage": "all" } ],
         "PF0_CLASS_CODE": [ { "value": "0x058000", "resolve_type": "generated", "format": "bitString", "usage": "all" } ],
-        "PF0_VENDOR_ID": [ { "value": "0x1AF5", "resolve_type": "generated", "format": "bitString", "usage": "all" } ],
+        "PF0_VENDOR_ID": [ { "value": "0x1AF4", "resolve_type": "generated", "format": "bitString", "usage": "all" } ],
         "PF0_DEVICE_ID": [ { "value": "0x1041", "resolve_type": "generated", "format": "bitString", "usage": "all" } ],
         "PF0_DEV_CAP2_128B_CAS_ATOMIC_COMPLETER_SUPPORT": [ { "value": "FALSE", "resolve_type": "generated", "usage": "all" } ],
         "PF0_DEV_CAP2_32B_ATOMIC_COMPLETER_SUPPORT": [ { "value": "FALSE", "resolve_type": "generated", "usage": "all" } ],
@@ -1745,5 +1745,5 @@
       }
     }
   },
-  "checksum": "359102fd"
+  "checksum": "62df6b04"
 }

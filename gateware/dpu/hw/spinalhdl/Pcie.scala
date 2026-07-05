@@ -161,7 +161,7 @@ case class Pcie() extends Component {
 
   val ip = cdPcie(new PCIE4C(cdDrp))
 
-  ip.io.pcie_cq.np_req := B(0)
+  ip.io.pcie_cq.np_req := B"2'b01"
 
   ip.io.cfg_fc.sel := B"3'b0"
 
@@ -302,14 +302,17 @@ case class Pcie() extends Component {
     ip.io.cfg_ext.read_data_valid := space.io.value.valid
   }
 
+  // BAR
+  cdPcie({
+    val bar = PcieBar()
+    bar.io.req << cqBus
+    bar.io.rsp >> ccBus
+    bar.io.rcb := ip.io.cfg.rcb_status
+    bar.io.maxPayload := ip.io.cfg.max_payload
+  })
+
   // Dummy
-  cqBus.ready := False
   rcBus.ready := False
-  ccBus.payload.fragment.data := B(0)
-  ccBus.payload.fragment.keep_dw := B(0)
-  ccBus.payload.fragment.user.assignFromBits(B"33'x0")
-  ccBus.payload.last := False
-  ccBus.valid := False
   rqBus.payload.fragment.data := B(0)
   rqBus.payload.fragment.keep_dw := B(0)
   rqBus.payload.fragment.user.assignFromBits(B"62'x0")
