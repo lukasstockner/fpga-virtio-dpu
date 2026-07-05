@@ -1,4 +1,6 @@
-package loopback
+package spinalhdl.pcie
+
+import spinalhdl.ip._
 
 import spinal.core._
 import spinal.lib._
@@ -51,8 +53,8 @@ case class PcieCCDescriptor() extends Bundle {
 // BIG TODO: FUNCTION AWARENESS
 case class PcieBar() extends Component {
   val io = new Bundle {
-    val req = slave Stream (Fragment(new CQ_TLP()))
-    val rsp = master Stream (Fragment(new CC_TLP()))
+    val req = slave Stream (Fragment(TLP(TLP_CQ_User())))
+    val rsp = master Stream (Fragment(TLP(TLP_CC_User())))
 
     // One bit per function.
     // 0 means 64B, 1 means 128B.
@@ -86,7 +88,7 @@ case class PcieBar() extends Component {
   val memD = Mem(Bits(32 bits), 1024)
 
   val requestDescriptor = Reg(PcieCQDescriptor())
-  val requestUser = Reg(CQ_TLP_User())
+  val requestUser = Reg(TLP_CQ_User())
 
   // We expose a 16KiB BAR, so 4K DWs, so we need 12 bits to store the address.
   // Initialized during descriptor read, then incremented while processing data.

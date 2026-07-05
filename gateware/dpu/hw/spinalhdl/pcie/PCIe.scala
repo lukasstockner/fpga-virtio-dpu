@@ -1,4 +1,7 @@
-package loopback
+package spinalhdl.pcie
+
+import spinalhdl._
+import spinalhdl.ip._
 
 import spinal.core._
 import spinal.lib._
@@ -70,72 +73,6 @@ case class PCIeStatus() extends Bundle {
 
   val cfg_space_read = UInt(10 bits)
   val cfg_space_valid = Bool()
-}
-
-case class CQ_TLP_User() extends Bundle {
-  val first_be = Bits(4 bits)
-  val last_be = Bits(4 bits)
-  val byte_en = Bits(32 bits)
-  val sop = Bool()
-  val discontinue = Bool()
-  val tph_present = Bool()
-  val tph_type = UInt(2 bits)
-  val tph_st_tag = UInt(8 bits)
-  val parity = Bits(32 bits)
-  val reserved = Bits(3 bits)
-}
-
-case class CQ_TLP() extends Bundle {
-  val data = Bits(128 bits)
-  val keep_dw = Bits(4 bits)
-  val user = CQ_TLP_User()
-}
-
-case class CC_TLP_User() extends Bundle {
-  val discontinue = Bool()
-  val parity = Bits(32 bits)
-}
-
-case class CC_TLP() extends Bundle {
-  val data = Bits(128 bits)
-  val keep_dw = Bits(4 bits)
-  val user = CC_TLP_User()
-}
-
-case class RQ_TLP_User() extends Bundle {
-  val first_be = Bits(4 bits)
-  val last_be = Bits(4 bits)
-  val addr_offset = UInt(3 bits)
-  val discontinue = Bool()
-  val tph_present = Bool()
-  val tph_type = UInt(2 bits)
-  val tph_indirect_tag_en = Bool()
-  val tph_st_tag = UInt(8 bits)
-  val seq_num_lo = UInt(4 bits)
-  val parity = Bits(32 bits)
-  val seq_num_hi = UInt(2 bits)
-}
-
-case class RQ_TLP() extends Bundle {
-  val data = Bits(128 bits)
-  val keep_dw = Bits(4 bits)
-  val user = RQ_TLP_User()
-}
-
-case class RC_TLP_User() extends Bundle {
-  val byte_en = Bits(32 bits)
-  val is_sof_0 = Bool()
-  val is_sof_1 = Bool()
-  val is_eof_0 = Bits(4 bits)
-  val is_eof_1 = Bits(4 bits)
-  val discontinue = Bool()
-  val parity = Bits(32 bits)
-}
-
-case class RC_TLP() extends Bundle {
-  val data = Bits(128 bits)
-  val keep_dw = Bits(4 bits)
-  val user = RC_TLP_User()
 }
 
 // The entire PCIe subsystem.
@@ -245,37 +182,10 @@ case class Pcie() extends Component {
   bridge.io.poll_active := False
 
   // Connect AXI-Stream
-  val cqBus = Stream(Fragment(new CQ_TLP()))
-  ip.io.m_axis_cq.tready := cqBus.ready
-  cqBus.valid := ip.io.m_axis_cq.tvalid
-  cqBus.payload.last := ip.io.m_axis_cq.tlast
-  cqBus.payload.fragment.data := ip.io.m_axis_cq.tdata
-  cqBus.payload.fragment.user.assignFromBits(ip.io.m_axis_cq.tuser)
-  cqBus.payload.fragment.keep_dw := ip.io.m_axis_cq.tkeep
-
-  val ccBus = Stream(Fragment(new CC_TLP()))
-  ccBus.ready := ip.io.s_axis_cc.tready(0)
-  ip.io.s_axis_cc.tvalid := ccBus.valid
-  ip.io.s_axis_cc.tlast := ccBus.payload.last
-  ip.io.s_axis_cc.tdata := ccBus.payload.fragment.data
-  ip.io.s_axis_cc.tuser := ccBus.payload.fragment.user.asBits
-  ip.io.s_axis_cc.tkeep := ccBus.payload.fragment.keep_dw
-
-  val rqBus = Stream(Fragment(new RQ_TLP()))
-  rqBus.ready := ip.io.s_axis_rq.tready(0)
-  ip.io.s_axis_rq.tvalid := rqBus.valid
-  ip.io.s_axis_rq.tlast := rqBus.payload.last
-  ip.io.s_axis_rq.tdata := rqBus.payload.fragment.data
-  ip.io.s_axis_rq.tuser := rqBus.payload.fragment.user.asBits
-  ip.io.s_axis_rq.tkeep := rqBus.payload.fragment.keep_dw
-
-  val rcBus = Stream(Fragment(new RC_TLP()))
-  ip.io.m_axis_rc.tready := rcBus.ready
-  rcBus.valid := ip.io.m_axis_rc.tvalid
-  rcBus.payload.last := ip.io.m_axis_rc.tlast
-  rcBus.payload.fragment.data := ip.io.m_axis_rc.tdata
-  rcBus.payload.fragment.user.assignFromBits(ip.io.m_axis_rc.tuser)
-  rcBus.payload.fragment.keep_dw := ip.io.m_axis_rc.tkeep
+  val cqBus = ip.io.m_axis_cq.toTLP()
+  val ccBus = ip.io.s_axis_cc.toTLP()
+  val rqBus = ip.io.s_axis_rq.toTLP()
+  val rcBus = ip.io.m_axis_rc.toTLP()
 
   // Ext space
   val extSpaceReads = StreamFifoCC(UInt(10 bits), 1024, cdPcie, this.clockDomain)

@@ -1,4 +1,7 @@
-package loopback
+package spinalhdl.nicport
+
+import spinalhdl._
+import spinalhdl.ip._
 
 import spinal.core._
 import spinal.lib._
@@ -29,7 +32,7 @@ case class GTYClockGen(cd_name: String) extends Component {
   io.active := !ResetCtrl.asyncAssertSyncDeassert(async_reset, domain)
 }
 
-case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, txClockDomain: ClockDomain, sysClockDomain: ClockDomain) extends Component {
+case class Lane(ident: String, cdRx: ClockDomain, cdTx: ClockDomain, cdSys: ClockDomain) extends Component {
   val io = new Bundle {
     // SerDes IO
     val gty_rx = in port DiffPair()
@@ -57,20 +60,20 @@ case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, t
 
     // Debug
     val loopback = in port Bool()  // Async
-    val drp = slave(bus.wishbone.Wishbone(10, 16))  // Synchronous to sysClockDomain
+    val drp = slave(bus.wishbone.Wishbone(10, 16))  // Synchronous to cdSys
 
-    // Eye scan commands (sync. to sysClockDomain)
+    // Eye scan commands (sync. to cdSys)
     val eye_poll = in port Bool()
     val eye_poll_done = out port Bool()
   }
 
-  val gty = GTY(gtyModule, rxClk = rxClockDomain, txClk = txClockDomain)
+  val gty = GTY("gty_qsfp_" + ident.toLowerCase(), rxClk = cdRx, txClk = cdTx)
 
-  val rx = new ClockingArea(rxClockDomain) {
+  val rx = new ClockingArea(cdRx) {
     val data = gty.io.rxdata_out(0 to 63).reversed
     val header = gty.io.rxheader_out(0 to 1).reversed
     // Register so we can safely CDC it
-    val running = RegNext(gty.io.gtwiz_reset_rx_done_out)
+    val running = RegNext(gty.io.gtwiz_reset.rx_done_out)
 
     // Block locking
     // TODO: Redesign for stream interface for consistency
@@ -88,9 +91,9 @@ case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, t
     val resetDone = RegNext(gty.io.rxresetdone_out)
   }
 
-  val tx = new ClockingArea(txClockDomain) {
+  val tx = new ClockingArea(cdTx) {
     // Register so we can safely CDC it
-    val running = RegNext(gty.io.gtwiz_reset_tx_done_out)
+    val running = RegNext(gty.io.gtwiz_reset.tx_done_out)
 
     // We don't support TX pauses here
     io.tx.ready := running
@@ -114,43 +117,43 @@ case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, t
   gty.io.qpll1refclk_in := False
 
   // GTY RX clocking
-  gty.io.gtwiz_userclk_rx_active_in := !rxClockDomain.readResetWire
-  gty.io.rxusrclk_in := rxClockDomain.readClockWire
+  gty.io.gtwiz_userclk_rx_active_in := !cdRx.readResetWire
+  gty.io.rxusrclk_in := cdRx.readClockWire
   // Internal and user width are both 64bit
-  gty.io.rxusrclk2_in := rxClockDomain.readClockWire
+  gty.io.rxusrclk2_in := cdRx.readClockWire
   io.rx_clock_source.outclk := gty.io.rxoutclk_out
   io.rx_clock_source.pma_done := gty.io.rxpmaresetdone_out
   io.rx_clock_source.prgdiv_done := gty.io.rxprgdivresetdone_out
 
   // GTY TX clocking
-  gty.io.gtwiz_userclk_tx_active_in := !txClockDomain.readResetWire
-  gty.io.txusrclk_in := txClockDomain.readClockWire
+  gty.io.gtwiz_userclk_tx_active_in := !cdTx.readResetWire
+  gty.io.txusrclk_in := cdTx.readClockWire
   // Internal and user width are both 64bit
-  gty.io.txusrclk2_in := txClockDomain.readClockWire
+  gty.io.txusrclk2_in := cdTx.readClockWire
   io.tx_clock_source.outclk := gty.io.txoutclk_out
   io.tx_clock_source.pma_done := gty.io.txpmaresetdone_out
   io.tx_clock_source.prgdiv_done := gty.io.txprgdivresetdone_out
 
   // GTY Reset stuff
-  gty.io.gtwiz_reset_tx_pll_and_datapath_in := False
-  gty.io.gtwiz_reset_tx_datapath_in := False
-  gty.io.gtwiz_reset_rx_pll_and_datapath_in := False
-  gty.io.gtwiz_reset_rx_datapath_in := False
-  gty.io.gtwiz_reset_qpll0lock_in := io.qpll.lock
-  io.qpll_reset := gty.io.gtwiz_reset_qpll0reset_out
+  gty.io.gtwiz_reset.tx_pll_and_datapath_in := False
+  gty.io.gtwiz_reset.tx_datapath_in := False
+  gty.io.gtwiz_reset.rx_pll_and_datapath_in := False
+  gty.io.gtwiz_reset.rx_datapath_in := False
+  gty.io.gtwiz_reset.qpll0lock_in := io.qpll.lock
+  io.qpll_reset := gty.io.gtwiz_reset.qpll0reset_out
 
   // Loopback
   gty.io.loopback_in := Mux(io.loopback, B"3'b010", B"3'b000")
 
   // Eyescan
   gty.io.eyescantrigger_in := False
-  gty.io.drpclk_in := ClockDomain.current.readClockWire
   // TODO: Get realignment procedure to work
   gty.io.eyescanreset_in := False
   gty.io.gtrxresetsel_in := False
 
+  // DRP
   val cdLane = this.clockDomain
-  sysClockDomain {
+  cdSys {
     val bridge = DrpBridge(cdLane, 10, 16)
 
     bridge.io.wishbone <> io.drp
@@ -162,11 +165,13 @@ case class Lane(module: String, gtyModule: String, rxClockDomain: ClockDomain, t
     bridge.io.drpdo <> gty.io.drpdo_out
     bridge.io.drpdi <> gty.io.drpdi_in
 
+    gty.io.drpclk_in := cdLane.readClockWire
+
     bridge.io.poll_active := io.eye_poll
     bridge.io.poll_addr := U"10'x253"
     // Check the eye state, pulse output if done
     io.eye_poll_done := bridge.io.poll_valid && bridge.io.wishbone.DAT_MISO(0)
   }
 
-  this.definitionName = module
+  this.definitionName = "Lane" + ident.toUpperCase()
 }

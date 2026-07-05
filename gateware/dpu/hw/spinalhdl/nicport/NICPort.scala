@@ -1,4 +1,7 @@
-package loopback
+package spinalhdl.nicport
+
+import spinalhdl._
+import spinalhdl.ip._
 
 import spinal.core._
 import spinal.lib._
@@ -61,13 +64,13 @@ case class NICPort() extends Component {
   // NOTE: Clockgen can be shared across lanes - 802.3 specifies that all lanes
   // are on the same clock, merely with phase/skew differences (which the async
   // gearbox and alignment process take care of).
-  val cdTX = txClockGen.domain
+  val cdTx = txClockGen.domain
 
   // TODO: Also share this clock - 802.3 specifies that all lanes
   // are on the same clock, merely with phase/skew differences (which the async
   // gearbox and alignment process take care of).
   val rxClockGens = (0 until 4).map(i => GTYClockGen("rx_" + i))
-  val cdRX = rxClockGens.map(_.domain)
+  val cdRx = rxClockGens.map(_.domain)
 
   val cdLane = new ClockDomain(
     io.lane_clk,
@@ -88,22 +91,9 @@ case class NICPort() extends Component {
   val gtyCommon = cdLane(GTYCommon())
   gtyCommon.io.qpll0_refclk := refClockBuffer.io.O
 
-  val lanes = (0 to 3).map(i =>
+  val lanes = List("a", "b", "c", "d").zipWithIndex.map{case (ident, i) =>
     new Area {
-      val module = i match {
-        case 0 => "LaneA"
-        case 1 => "LaneB"
-        case 2 => "LaneC"
-        case 3 => "LaneD"
-      }
-      val gtyModule = i match {
-        case 0 => "gty_qsfp_a"
-        case 1 => "gty_qsfp_b"
-        case 2 => "gty_qsfp_c"
-        case 3 => "gty_qsfp_d"
-      }
-
-      val lane = cdLane(Lane(module, gtyModule, cdRX(i), cdTX, cdSys))
+      val lane = cdLane(Lane(ident, cdRx(i), cdTx, cdSys))
 
       // Generate RX clock from CDR
       rxClockGens(i).io.source := lane.io.rx_clock_source
@@ -121,7 +111,7 @@ case class NICPort() extends Component {
       io.qsfp_tx(i) := lane.io.gty_tx
 
       // Perform block and alignment locking on this lane
-      val rx = new ClockingArea(cdRX(i)) {
+      val rx = new ClockingArea(cdRx(i)) {
         // 66b block locking
         val locked = RegNext(lane.io.rx.valid)
 
@@ -153,11 +143,11 @@ case class NICPort() extends Component {
       lane.io.eye_poll := io.commands.eye_poll(i)
       io.done.eye_poll(i) := lane.io.eye_poll_done
     }
-  )
+  }
 
-  val rx = new ClockingArea(cdTX) {
+  val rx = new ClockingArea(cdTx) {
     // Lane aligner
-    val aligner = Aligner(cdRX)
+    val aligner = Aligner(cdRx)
     for ((alignerLane, lane) <- aligner.io.lanes.zip(lanes)) {
       alignerLane := lane.rx.markerLock.io.output
     }
@@ -182,7 +172,7 @@ case class NICPort() extends Component {
   }
 
   val toggleTransmitPacket = Reg(Bool).toggleWhen(io.commands.transmit_packet)
-  val tx = new ClockingArea(cdTX) {
+  val tx = new ClockingArea(cdTx) {
     val commandTransmitPacket = BufferCC.withTag(toggleTransmitPacket).edge()
 
     // Generate 66b blocks

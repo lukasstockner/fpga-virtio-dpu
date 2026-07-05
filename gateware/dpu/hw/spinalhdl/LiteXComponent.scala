@@ -1,4 +1,7 @@
-package loopback
+package spinalhdl
+
+import spinalhdl.pcie._
+import spinalhdl.nicport._
 
 import spinal.core._
 import spinal.lib._

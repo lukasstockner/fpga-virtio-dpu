@@ -1,4 +1,6 @@
-package loopback
+package spinalhdl.pcie
+
+import spinalhdl.ip.PcieCfgMgmt
 
 import spinal.core._
 import spinal.lib._
