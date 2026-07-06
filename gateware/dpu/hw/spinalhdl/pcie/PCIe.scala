@@ -187,6 +187,14 @@ case class Pcie() extends Component {
   val rqBus = ip.io.s_axis_rq.toTLP()
   val rcBus = ip.io.m_axis_rc.toTLP()
 
+  // Debug ILA
+  cdPcie({
+    val ilaCQ = TLP_ILA(cqBus, "cq")
+    val ilaCC = TLP_ILA(ccBus, "cc")
+    val ilaRQ = TLP_ILA(rqBus, "rq")
+    val ilaRC = TLP_ILA(rcBus, "rc")
+  })
+
   // Ext space
   val extSpaceReads = StreamFifoCC(UInt(10 bits), 1024, cdPcie, this.clockDomain)
   extSpaceReads.io.push.payload := ip.io.cfg_ext.register_number.asUInt

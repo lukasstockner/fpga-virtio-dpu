@@ -186,10 +186,10 @@ case class PcieGtDrp(lanes: Int) extends Bundle {
     val drpdi = in port Bits(16*lanes bits)
 }
 
-case class TLP[T <: Data](dataType: HardType[T]) extends Bundle {
+case class TLP[T <: Data](userType: HardType[T]) extends Bundle {
   val data = Bits(128 bits)
   val keep_dw = Bits(4 bits)
-  val user = dataType()
+  val user = userType()
 }
 
 case class TLP_CQ_User() extends Bundle {
