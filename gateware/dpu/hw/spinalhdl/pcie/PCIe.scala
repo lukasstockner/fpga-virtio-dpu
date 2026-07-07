@@ -220,13 +220,14 @@ case class Pcie() extends Component {
     ip.io.cfg_ext.read_data_valid := space.io.value.valid
   }
 
-  // BAR
+  // BARs
   cdPcie({
-    val bar = PcieBar()
+    val bar = PcieBasicBars()
     bar.io.req << cqBus
     bar.io.rsp >> ccBus
-    bar.io.rcb := ip.io.cfg.rcb_status
-    bar.io.maxPayload := ip.io.cfg.max_payload
+
+    val config = VirtioConfig()
+    bar.io.bus <> config.io.bus
   })
 
   // Dummy
