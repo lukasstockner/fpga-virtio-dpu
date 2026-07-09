@@ -7,10 +7,16 @@ import spinal.core._
 import spinal.lib._
 import spinal.lib.bus.wishbone._
 import spinal.lib.bus.misc.MaskMapping
+import spinal.lib.bus.amba4.axilite.AxiLite4
 
 case class Status() extends Bundle {
   val nic = NICPortStatus()
   val pcie = PCIeStatus()
+}
+
+case class Control() extends Bundle {
+  val nic = NICPortControl()
+  val pcie = PCIeControl()
 }
 
 case class Commands() extends Bundle {
@@ -18,6 +24,7 @@ case class Commands() extends Bundle {
   val nic_transmit_packet = Bool()
   val eye_poll = Bits(8 bits)
   val cfg_read_pop = Bool()
+  val pcie_write_address_set = Bool()
 }
 
 case class Done() extends Bundle {
@@ -38,12 +45,19 @@ case class QSFP() extends Component {
     val pcie_tx = out port Vec.fill(4)(DiffPair())
     val pcie_reset_n = in port Bool()
 
+    val dma_bus = master(AxiLite4(32, 32))
+
     val status = out port Status()
     val counters = out port NICPortCounters()
-    val control = in port NICPortControl()
+    val control = in port Control()
     val commands = in port Commands()
     val done = out port Done()
   }
+
+  io.dma_bus.readCmd.setUnprivileged
+  io.dma_bus.readCmd.payload.addr := U(0)
+  io.dma_bus.readCmd.valid := False
+  io.dma_bus.readRsp.ready := True
 
   val nicPort = new NICPort();
   nicPort.io.qsfp_refclk <> io.qsfp_refclk
@@ -52,7 +66,7 @@ case class QSFP() extends Component {
   nicPort.io.lane_clk <> io.lane_clk
   nicPort.io.status <> io.status.nic
   nicPort.io.counters <> io.counters
-  nicPort.io.control <> io.control
+  nicPort.io.control <> io.control.nic
   nicPort.io.commands.reset_pma <> io.commands.nic_reset_pma
   nicPort.io.commands.transmit_packet <> io.commands.nic_transmit_packet
 
@@ -64,6 +78,9 @@ case class QSFP() extends Component {
   pcie.io.drp_clk <> io.lane_clk
   pcie.io.status <> io.status.pcie
   pcie.io.commands.cfg_space_pop <> io.commands.cfg_read_pop
+  pcie.io.commands.write_address_set <> io.commands.pcie_write_address_set
+  pcie.io.dmaBus >> io.dma_bus
+  pcie.io.control <> io.control.pcie
 
   // Mux DRP bus
   val drpPorts = nicPort.io.drp ++ pcie.io.drp

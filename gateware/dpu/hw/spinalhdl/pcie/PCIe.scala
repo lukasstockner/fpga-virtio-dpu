@@ -5,12 +5,18 @@ import spinalhdl.ip._
 
 import spinal.core._
 import spinal.lib._
-import spinal.lib.bus.amba4.axis.Axi4Stream
-import spinal.lib.bus.amba4.axis.Axi4StreamConfig
+import spinal.lib.bus.amba4.axilite._
+import spinal.lib.bus.amba4.axis._
+
+case class PCIeControl() extends Bundle {
+  val write_address = UInt(32 bits)
+  val write_address_end = UInt(32 bits)
+}
 
 case class PCIeCommands() extends Bundle {
   val eye_poll = Bits(4 bits)
   val cfg_space_pop = Bool()
+  val write_address_set = Bool()
 }
 
 case class PCIeDone() extends Bundle {
@@ -73,6 +79,8 @@ case class PCIeStatus() extends Bundle {
 
   val cfg_space_read = UInt(10 bits)
   val cfg_space_valid = Bool()
+
+  val write_address = UInt(32 bits)
 }
 
 // The entire PCIe subsystem.
@@ -88,7 +96,10 @@ case class Pcie() extends Component {
     val drp_clk = in port Bool() // 100Mhz!
     val drp = Vec.fill(5)(slave(bus.wishbone.Wishbone(10, 16)))
 
+    val dmaBus = master(AxiLite4WriteOnly(AxiLite4Config(32, 32)))
+
     val status = out port PCIeStatus()
+    val control = in port PCIeControl()
     val commands = in port PCIeCommands()
     val done = out port PCIeDone()
   }
@@ -194,6 +205,17 @@ case class Pcie() extends Component {
     val ilaRQ = TLP_ILA(rqBus, "rq")
     val ilaRC = TLP_ILA(rcBus, "rc")
   })
+
+  val sniffer = PcieSniffer(cdPcie)
+  sniffer.io.cq << cqBus.asFlow
+  sniffer.io.cc << ccBus.asFlow
+  sniffer.io.rq << rqBus.asFlow
+  sniffer.io.rc << rcBus.asFlow
+  sniffer.io.dmaBus >> io.dmaBus
+  io.status.write_address := sniffer.io.writeAddress
+  sniffer.io.writeAddressEnd := io.control.write_address_end
+  sniffer.io.writeAddressSet.payload := io.control.write_address
+  sniffer.io.writeAddressSet.valid := io.commands.write_address_set
 
   // Ext space
   val extSpaceReads = StreamFifoCC(UInt(10 bits), 1024, cdPcie, this.clockDomain)

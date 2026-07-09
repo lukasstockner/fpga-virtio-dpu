@@ -17,9 +17,21 @@ case class VirtioConfigCommon() extends Component {
   val isWrite = io.bus.WE & io.bus.SEL.orR
 
   val device_feature_select = Reg(UInt(32 bits)) init U(0)
-  val device_features = Vec(B"32'b10000000000101000", B"32'b10000000000000000000000001011011")
+  // VIRTIO_NET_F_MTU(3)
+  // VIRTIO_NET_F_MAC (5)
+  // VIRTIO_NET_F_STATUS (16)
+  // VIRTIO_F_VERSION_1(32)
+  // VIRTIO_F_ACCESS_PLATFORM(33)
+  // VIRTIO_F_RING_PACKED(34)
+  // VIRTIO_F_ORDER_PLATFORM(36)
+  // VIRTIO_F_NOTIFICATION_DATA(38)
+  // VIRTIO_NET_F_SPEED_DUPLEX(63)
+  val device_features = Vec(B"32'b10000000000101000", B"32'b10000000000000000000000001010111")
   // TODO: Relax?
-  val mandatory_features = Vec(B"32'b0", B"32'b1000001")
+  // VIRTIO_F_VERSION_1(32)
+  // VIRTIO_F_RING_PACKED(34)
+  // VIRTIO_F_NOTIFICATION_DATA(38)
+  val mandatory_features = Vec(B"32'b0", B"32'b1000101")
   val driver_feature_select = Reg(UInt(32 bits)) init U(0)
   val driver_features = Vec.fill(2)(Reg(Bits(32 bits)) init B(0))
   val features_valid = (driver_features & mandatory_features) === mandatory_features
@@ -227,29 +239,47 @@ case class VirtioConfigDeviceNet() extends Component {
     val bus = slave(new Wishbone(WishboneConfig(3, 32, selWidth = 4)))
   }
 
-  val mac = B"48'xb2b3b4b5b6b7"
+  val mac = B"48'xb7b6b5b4b3b2"
   val status = B"16'b01"  // VIRTIO_NET_S_LINK_UP
   val max_virtqueue_pairs = U"16'd1"
   val mtu = U"16'd9216"
-  val speed = U"16'd40000"  // 40GbE
+  val speed = U"32'd40000"  // 40GbE
   val duplex = B"8'x01"  // Full duplex
   val rss_max_key_size = U"8'd0"
   val rss_max_indirection_table_length = U"16'd0"
   val supported_hash_types = B"32'd0"
   val supported_tunnel_types = B"32'd0"
 
-  val bus = WishboneSlaveFactory(io.bus)
-  bus.read(mac(31 downto 0), 0x0)
-  bus.read(mac(47 downto 32), 0x1, 0)
-  bus.read(status, 0x1, 16)
-  bus.read(max_virtqueue_pairs, 0x2, 0)
-  bus.read(mtu, 0x2, 16)
-  bus.read(speed, 0x3)
-  bus.read(duplex, 0x4, 0)
-  bus.read(rss_max_key_size, 0x4, 8)
-  bus.read(rss_max_indirection_table_length, 0x4, 16)
-  bus.read(supported_hash_types, 0x5)
-  bus.read(supported_tunnel_types, 0x6)
+  val isActive = io.bus.CYC & io.bus.STB
+  io.bus.DAT_MISO := B(0)
+  io.bus.ACK := False
+  when (isActive) {
+    io.bus.ACK := True
+
+    switch (io.bus.ADR) {
+      is(U(0)) {
+        io.bus.DAT_MISO := mac(31 downto 0)
+      }
+      is(U(1)) {
+        io.bus.DAT_MISO := status ## mac(47 downto 32)
+      }
+      is(U(2)) {
+        io.bus.DAT_MISO := mtu ## max_virtqueue_pairs
+      }
+      is(U(3)) {
+        io.bus.DAT_MISO := speed.asBits
+      }
+      is(U(4)) {
+        io.bus.DAT_MISO := rss_max_indirection_table_length ## rss_max_key_size ## duplex
+      }
+      is(U(5)) {
+        io.bus.DAT_MISO := supported_hash_types
+      }
+      is(U(6)) {
+        io.bus.DAT_MISO := supported_tunnel_types
+      }
+    }
+  }
 }
 
 case class VirtioMsiXVec() extends Component {
@@ -259,15 +289,35 @@ case class VirtioMsiXVec() extends Component {
   }
 
   val addr = Vec.fill(4)(Reg(UInt(64 bits)) init U(0))
-  val data = Vec.fill(4)(Reg(UInt(32 bits)) init U(0))
+  val data = Vec.fill(4)(Reg(Bits(32 bits)) init B(0))
   val mask = Vec.fill(4)(Reg(Bool()) init False)
 
-  val bus = WishboneSlaveFactory(io.bus)
-  for (i <- 0 until 4) {
-    bus.readAndWrite(addr(i)(31 downto 0), 4*i+0)
-    bus.readAndWrite(addr(i)(63 downto 32), 4*i+1)
-    bus.readAndWrite(data(i), 4*i+2)
-    bus.readAndWrite(mask(i), 4*i+3)
+  val isActive = io.bus.CYC & io.bus.STB
+  val isWrite = io.bus.WE & io.bus.SEL.orR
+  val field = io.bus.ADR(1 downto 0)
+  val vector = io.bus.ADR(3 downto 2)
+  io.bus.DAT_MISO := B(0)
+  io.bus.ACK := False
+  when (isActive) {
+    io.bus.ACK := True
+    switch (field) {
+      is(U(0)) {
+        io.bus.DAT_MISO := addr(vector)(31 downto 0).asBits
+        when (isWrite) { addr(vector)(31 downto 0) := io.bus.DAT_MOSI.asUInt }
+      }
+      is(U(1)) {
+        io.bus.DAT_MISO := addr(vector)(63 downto 32).asBits
+        when (isWrite) { addr(vector)(63 downto 32) := io.bus.DAT_MOSI.asUInt }
+      }
+      is(U(2)) {
+        io.bus.DAT_MISO := data(vector)
+        when (isWrite) { data(vector) := io.bus.DAT_MOSI }
+      }
+      is(U(3)) {
+        io.bus.DAT_MISO := B"31'b0" ## mask(vector)
+        when (isWrite) { mask(vector) := io.bus.DAT_MOSI(0) }
+      }
+    }
   }
 }
 
@@ -279,12 +329,12 @@ case class VirtioMsiXPba() extends Component {
 
   val pba = Reg(Bits(4 bits)) init B(0)
 
-  io.bus.DAT_MISO := B"28'b0" ## pba
+  io.bus.DAT_MISO := pba.resized
   io.bus.ACK := False
 
   when (io.bus.CYC & io.bus.STB) {
     when (io.bus.SEL(0)) {
-      pba := io.bus.DAT_MOSI(3 downto 0)
+      pba := io.bus.DAT_MOSI.resized
     }
     io.bus.ACK := True
   }

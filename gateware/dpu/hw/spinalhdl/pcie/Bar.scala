@@ -6,50 +6,6 @@ import spinal.core._
 import spinal.lib._
 import spinal.lib.fsm._
 
-case class PcieTLPAttributes() extends Bundle {
-  val noSnoop = Bool()
-  val relaxedOrdering = Bool()
-  val idBasedOrdering = Bool()
-}
-
-case class PcieCQDescriptor() extends Bundle {
-  val addressType = Bits(2 bits)
-  val addressDW = UInt(62 bits)
-  val dwordCount = UInt(11 bits)
-  val reqType = Bits(4 bits)
-  val reserved1 = Bool()
-  val requester = Bits(16 bits)
-  val tag = Bits(8 bits)
-  val function = UInt(8 bits)
-  val bar = UInt(3 bits)
-  val barAperture = UInt(6 bits)
-  val tc = Bits(3 bits)
-  val attrs = PcieTLPAttributes()
-  val reserved2 = Bool()
-}
-
-case class PcieCCDescriptor() extends Bundle {
-  val lowerAddr = UInt(7 bits)
-  val reserved1 = Bool()
-  val addressType = Bits(2 bits)
-  val reserved2 = Bits(6 bits)
-  val byteCount = UInt(13 bits)
-  val lockedRead = Bool()
-  val reserved3 = Bits(2 bits)
-  val dwordCount = UInt(11 bits)
-  val status = Bits(3 bits)
-  val poisoned = Bool()
-  val reserved4 = Bool()
-  val requester = Bits(16 bits)
-  val tag = Bits(8 bits)
-  val completerFunc = UInt(8 bits)
-  val completerBus = UInt(8 bits)
-  val completerIdEnable = Bool()
-  val tc = Bits(3 bits)
-  val attrs = PcieTLPAttributes()
-  val forceECRC = Bool()
-}
-
 // BIG TODO: FUNCTION AWARENESS
 case class PcieBar() extends Component {
   val io = new Bundle {
