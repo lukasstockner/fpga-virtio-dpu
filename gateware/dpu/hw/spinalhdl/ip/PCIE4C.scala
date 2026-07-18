@@ -300,6 +300,44 @@ case class PcieCCDescriptor() extends Bundle {
   val forceECRC = Bool()
 }
 
+case class PcieRQDescriptor() extends Bundle {
+  val addressType = Bits(2 bits)
+  val addressDW = UInt(62 bits)
+  val dwordCount = UInt(11 bits)
+  val reqType = Bits(4 bits)
+  val poisoned = Bool()
+  val requesterFunc = UInt(8 bits)
+  val requesterBus = UInt(8 bits)
+  val tag = UInt(8 bits)
+  val completerFunc = UInt(8 bits)
+  val completerBus = UInt(8 bits)
+  val requesterIdEnable = Bool()
+  val tc = Bits(3 bits)
+  val attrs = PcieTLPAttributes()
+  val forceECRC = Bool()
+}
+
+case class PcieRCDescriptor() extends Bundle {
+  val lowerAddr = UInt(12 bits)
+  val errorCode = Bits(4 bits)
+  val byteCount = UInt(13 bits)
+  val lockedRead = Bool()
+  val requestCompleted = Bool()
+  val reserved1 = Bool()
+  val dwordCount = UInt(11 bits)
+  val status = Bits(3 bits)
+  val poisoned = Bool()
+  val reserved2 = Bool()
+  val requester = Bits(16 bits)
+  val tag = Bits(8 bits)
+  val completerFunc = UInt(8 bits)
+  val completerBus = UInt(8 bits)
+  val reserved3 = Bool()
+  val tc = Bits(3 bits)
+  val attrs = PcieTLPAttributes()
+  val reserved4 = Bool()
+}
+
 case class PCIE4C(drpClockDomain: ClockDomain) extends BlackBox {
   val io = new Bundle {
     val pci_exp_txn = out port Bits(4 bits)

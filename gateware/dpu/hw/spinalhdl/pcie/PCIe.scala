@@ -242,23 +242,28 @@ case class Pcie() extends Component {
     ip.io.cfg_ext.read_data_valid := space.io.value.valid
   }
 
-  // BARs
+  // Virtio
   cdPcie({
     val bar = PcieBasicBars()
     bar.io.req << cqBus
     bar.io.rsp >> ccBus
 
-    val config = VirtioConfig()
+    val config = VirtioConfig(1 bits, 2)
     bar.io.bus <> config.io.bus
-  })
 
-  // Dummy
-  rcBus.ready := False
-  rqBus.payload.fragment.data := B(0)
-  rqBus.payload.fragment.keep_dw := B(0)
-  rqBus.payload.fragment.user.assignFromBits(B"62'x0")
-  rqBus.payload.last := False
-  rqBus.valid := False
+    val queues = VirtioQueueHandler(1 bits, 9216, 8)
+    queues.io.req >> rqBus
+    queues.io.rsp << rcBus
+
+    queues.io.queue_size <> config.io.queue_size
+    queues.io.queue_msix_vector <> config.io.queue_msix_vector
+    queues.io.queue_desc <> config.io.queue_desc
+    queues.io.queue_driver <> config.io.queue_driver
+    queues.io.queue_device <> config.io.queue_device
+    queues.io.queue_enable := config.io.queue_enable
+
+    queues.io.queue_kick << config.io.queue_kick
+  })
 
   // Connect status
   io.status.user_lnk_up := BufferCC.withTag(cdPcie(RegNext(ip.io.user_lnk_up)))
