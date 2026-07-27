@@ -39,14 +39,11 @@ bin/
 *.cf
 *.json
 *.vcd
-!tester/src/test/resources/*.vhd
 
 # Gen
 hw/gen
 
-# Sim
-hw/sim/sim_build
-hw/sim/results.xml
+# Python
 __pycache__
 
 simWorkspace/

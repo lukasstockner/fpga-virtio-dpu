@@ -132,7 +132,7 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
         // TODO: Ensure pollAddr alignment
         val desc = PcieRQDescriptor()
         desc.addressType := B"2'b00"
-        desc.addressDW := (pollAddr >> 2) + (queuePtr << 2)
+        desc.addressDW := pollAddr(63 downto 2) + (queuePtr << 2)
         desc.dwordCount := U(4)
         desc.reqType := B"4'b0000"
         desc.poisoned := False

@@ -338,6 +338,18 @@ case class PcieRCDescriptor() extends Bundle {
   val reserved4 = Bool()
 }
 
+case class Drp() extends Bundle {
+  val clk =in port Bool()
+  val rdy = out port Bool()
+  val en = in port Bool()
+  val we = in port Bool()
+  val addr = in port Bits(10 bits)
+  val _do = out port Bits(16 bits)
+  val di = in port Bits(16 bits)
+
+  _do.setName("do")
+}
+
 case class PCIE4C(drpClockDomain: ClockDomain) extends BlackBox {
   val io = new Bundle {
     val pci_exp_txn = out port Bits(4 bits)
@@ -355,7 +367,7 @@ case class PCIE4C(drpClockDomain: ClockDomain) extends BlackBox {
 
     val phy_rdy_out = out port Bool()
 
-    val free_run_clock = in port Bool()
+    val free_run_clock = (drpClockDomain != null) generate (in port Bool())
 
     // Incoming requests from the link.
     val m_axis_cq = master(PcieAxiStream(TLP_CQ_User()))
@@ -387,15 +399,9 @@ case class PCIE4C(drpClockDomain: ClockDomain) extends BlackBox {
 
     val cfg_interrupt = PcieInterrupt()
 
-    val ext_ch_gt = PcieGtDrp(4)
+    val ext_ch_gt = (drpClockDomain != null) generate PcieGtDrp(4)
 
-    val drp_clk = in port Bool()
-    val drp_rdy = out port Bool()
-    val drp_en = in port Bool()
-    val drp_we = in port Bool()
-    val drp_addr = in port Bits(10 bits)
-    val drp_do = out port Bits(16 bits)
-    val drp_di = in port Bits(16 bits)
+    val drp = (drpClockDomain != null) generate Drp()
   }
 
   ClockDomainTag(this.clockDomain)(
@@ -417,15 +423,12 @@ case class PCIE4C(drpClockDomain: ClockDomain) extends BlackBox {
     //io.cfg_pm_aspm,
   )
 
-  ClockDomainTag(drpClockDomain)(
-    io.ext_ch_gt,
-    io.drp_rdy,
-    io.drp_en,
-    io.drp_we,
-    io.drp_addr,
-    io.drp_do,
-    io.drp_di,
-  )
+  if (drpClockDomain != null) {
+    ClockDomainTag(drpClockDomain)(
+      io.ext_ch_gt,
+      io.drp,
+    )
+  }
 
   noIoPrefix()
   setBlackBoxName("pcie")

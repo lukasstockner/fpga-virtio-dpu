@@ -86,17 +86,17 @@ case class PCIeStatus() extends Bundle {
 // The entire PCIe subsystem.
 // Default clock domain is cdSys, and the component defines two additional
 // clock domains (for the PCIe user logic and for DRP, respectively).
-case class Pcie() extends Component {
+case class PcieSystem(with_ila: Boolean, with_drp: Boolean, with_sniffer: Boolean, with_phy: Boolean) extends Component {
   val io = new Bundle {
-    val slot_rx = in port Vec.fill(4)(DiffPair())
-    val slot_tx = out port Vec.fill(4)(DiffPair())
+    val slot_rx = with_phy generate (in port Vec.fill(4)(DiffPair()))
+    val slot_tx = with_phy generate (out port Vec.fill(4)(DiffPair()))
     val slot_clk = in port DiffPair()
     val slot_rst_n = in port Bool()
 
-    val drp_clk = in port Bool() // 100Mhz!
-    val drp = Vec.fill(5)(slave(bus.wishbone.Wishbone(10, 16)))
+    val drp_clk = with_drp generate (in port Bool()) // 100Mhz!
+    val drp = with_drp generate (Vec.fill(5)(slave(bus.wishbone.Wishbone(10, 16))))
 
-    val dmaBus = master(AxiLite4WriteOnly(AxiLite4Config(32, 32)))
+    val dmaBus = with_sniffer generate master(AxiLite4WriteOnly(AxiLite4Config(32, 32)))
 
     val status = out port PCIeStatus()
     val control = in port PCIeControl()
@@ -105,7 +105,7 @@ case class Pcie() extends Component {
   }
 
   val cdPcie = ClockDomain.internal("pcie")
-  val cdDrp = ClockDomain.internal("pcie_drp")
+  val cdDrp = if (with_drp) ClockDomain.internal("pcie_drp") else null
 
   val ip = cdPcie(new PCIE4C(cdDrp))
 
@@ -137,60 +137,74 @@ case class Pcie() extends Component {
   ip.io.cfg_interrupt.msix.vec_pending := B"2'b0"
 
   // Connect signals
-  for (i <- 0 until 4) {
-    ip.io.pci_exp_rxn(i) := io.slot_rx(i).n
-    ip.io.pci_exp_rxp(i) := io.slot_rx(i).p
-    io.slot_tx(i).n := ip.io.pci_exp_txn(i)
-    io.slot_tx(i).p := ip.io.pci_exp_txp(i)
-  }
   ip.io.sys_reset := io.slot_rst_n
+  if (with_phy) {
+    for (i <- 0 until 4) {
+      ip.io.pci_exp_rxn(i) := io.slot_rx(i).n
+      ip.io.pci_exp_rxp(i) := io.slot_rx(i).p
+      io.slot_tx(i).n := ip.io.pci_exp_txn(i)
+      io.slot_tx(i).p := ip.io.pci_exp_txp(i)
+    }
+  } else {
+    ip.io.pci_exp_rxn := B(0)
+    ip.io.pci_exp_rxp := B(0)
+  }
 
   // Buffer incoming PCIe clock
-  val pcieClockBuffer = IBUFDS_GTE4(0, 0)
-  pcieClockBuffer.io.I := io.slot_clk.p
-  pcieClockBuffer.io.IB := io.slot_clk.n
-  pcieClockBuffer.io.CEB := False
-  ip.io.sys_clk := pcieClockBuffer.io.ODIV2
-  ip.io.sys_clk_gt := pcieClockBuffer.io.O
+  if (with_phy) {
+    val pcieClockBuffer = IBUFDS_GTE4(0, 0)
+    pcieClockBuffer.io.I := io.slot_clk.p
+    pcieClockBuffer.io.IB := io.slot_clk.n
+    pcieClockBuffer.io.CEB := False
+    ip.io.sys_clk := pcieClockBuffer.io.ODIV2
+    ip.io.sys_clk_gt := pcieClockBuffer.io.O
+  } else {
+    ip.io.sys_clk := io.slot_clk.p
+    ip.io.sys_clk_gt := io.slot_clk.p
+  }
 
   // Connect clock domains
   cdPcie.clock := ip.io.user_clk
   cdPcie.reset := ip.io.user_reset
 
-  cdDrp.clock := io.drp_clk
-  cdDrp.reset := ResetCtrl.asyncAssertSyncDeassert(this.clockDomain.readResetWire, cdDrp)
-  ip.io.free_run_clock := cdDrp.readClockWire
+  if (with_drp) {
+    cdDrp.clock := io.drp_clk
+    cdDrp.reset := ResetCtrl.asyncAssertSyncDeassert(this.clockDomain.readResetWire, cdDrp)
+    ip.io.free_run_clock := cdDrp.readClockWire
 
-  // Connect DRP
-  for (i <- 0 until 4) {
+    // Connect DRP
+    for (i <- 0 until 4) {
+      val bridge = DrpBridge(cdDrp, 10, 16)
+      bridge.io.wishbone <> io.drp(i)
+      ip.io.ext_ch_gt.drpaddr.subdivideIn(10 bits)(i) := bridge.io.drpaddr.asBits
+      ip.io.ext_ch_gt.drpdi.subdivideIn(16 bits)(i) := bridge.io.drpdi
+      ip.io.ext_ch_gt.drpen(i) := bridge.io.drpen
+      ip.io.ext_ch_gt.drpwe(i) := bridge.io.drpwe
+      bridge.io.drpdo := ip.io.ext_ch_gt.drpdo.subdivideIn(16 bits)(i)
+      bridge.io.drprdy := ip.io.ext_ch_gt.drprdy(i)
+
+      bridge.io.poll_addr := U(0)
+      bridge.io.poll_active := False
+      io.done.eye_poll(i) := False
+      // bridge.io.poll_active := io.commands.eye_poll(i)
+      // bridge.io.poll_addr := U"10'x253"
+      // // Check the eye state, pulse output if done
+      // io.done.eye_poll(i) := bridge.io.poll_valid && bridge.io.wishbone.DAT_MISO(0)
+    }
     val bridge = DrpBridge(cdDrp, 10, 16)
-    bridge.io.wishbone <> io.drp(i)
-    ip.io.ext_ch_gt.drpaddr.subdivideIn(10 bits)(i) := bridge.io.drpaddr.asBits
-    ip.io.ext_ch_gt.drpdi.subdivideIn(16 bits)(i) := bridge.io.drpdi
-    ip.io.ext_ch_gt.drpen(i) := bridge.io.drpen
-    ip.io.ext_ch_gt.drpwe(i) := bridge.io.drpwe
-    bridge.io.drpdo := ip.io.ext_ch_gt.drpdo.subdivideIn(16 bits)(i)
-    bridge.io.drprdy := ip.io.ext_ch_gt.drprdy(i)
-
+    bridge.io.wishbone <> io.drp(4)
+    ip.io.drp.addr := bridge.io.drpaddr.asBits
+    ip.io.drp.di := bridge.io.drpdi
+    ip.io.drp.en := bridge.io.drpen
+    ip.io.drp.we := bridge.io.drpwe
+    ip.io.drp.clk := cdDrp.readClockWire
+    bridge.io.drpdo := ip.io.drp._do
+    bridge.io.drprdy := ip.io.drp.rdy
     bridge.io.poll_addr := U(0)
     bridge.io.poll_active := False
-    io.done.eye_poll(i) := False
-    // bridge.io.poll_active := io.commands.eye_poll(i)
-    // bridge.io.poll_addr := U"10'x253"
-    // // Check the eye state, pulse output if done
-    // io.done.eye_poll(i) := bridge.io.poll_valid && bridge.io.wishbone.DAT_MISO(0)
+  } else {
+    io.done.eye_poll := B(0)
   }
-  val bridge = DrpBridge(cdDrp, 10, 16)
-  bridge.io.wishbone <> io.drp(4)
-  ip.io.drp_addr := bridge.io.drpaddr.asBits
-  ip.io.drp_di := bridge.io.drpdi
-  ip.io.drp_en := bridge.io.drpen
-  ip.io.drp_we := bridge.io.drpwe
-  ip.io.drp_clk := cdDrp.readClockWire
-  bridge.io.drpdo := ip.io.drp_do
-  bridge.io.drprdy := ip.io.drp_rdy
-  bridge.io.poll_addr := U(0)
-  bridge.io.poll_active := False
 
   // Connect AXI-Stream
   val cqBus = ip.io.m_axis_cq.toTLP()
@@ -198,24 +212,29 @@ case class Pcie() extends Component {
   val rqBus = ip.io.s_axis_rq.toTLP()
   val rcBus = ip.io.m_axis_rc.toTLP()
 
-  // Debug ILA
-  cdPcie({
-    val ilaCQ = TLP_ILA(cqBus, "cq")
-    val ilaCC = TLP_ILA(ccBus, "cc")
-    val ilaRQ = TLP_ILA(rqBus, "rq")
-    val ilaRC = TLP_ILA(rcBus, "rc")
-  })
+  if (with_ila) {
+    cdPcie({
+      val ilaCQ = TLP_ILA(cqBus, "cq")
+      val ilaCC = TLP_ILA(ccBus, "cc")
+      val ilaRQ = TLP_ILA(rqBus, "rq")
+      val ilaRC = TLP_ILA(rcBus, "rc")
+    })
+  }
 
-  val sniffer = PcieSniffer(cdPcie)
-  sniffer.io.cq << cqBus.asFlow
-  sniffer.io.cc << ccBus.asFlow
-  sniffer.io.rq << rqBus.asFlow
-  sniffer.io.rc << rcBus.asFlow
-  sniffer.io.dmaBus >> io.dmaBus
-  io.status.write_address := sniffer.io.writeAddress
-  sniffer.io.writeAddressEnd := io.control.write_address_end
-  sniffer.io.writeAddressSet.payload := io.control.write_address
-  sniffer.io.writeAddressSet.valid := io.commands.write_address_set
+  if (with_sniffer) {
+    val sniffer = PcieSniffer(cdPcie)
+    sniffer.io.cq << cqBus.asFlow
+    sniffer.io.cc << ccBus.asFlow
+    sniffer.io.rq << rqBus.asFlow
+    sniffer.io.rc << rcBus.asFlow
+    sniffer.io.dmaBus >> io.dmaBus
+    io.status.write_address := sniffer.io.writeAddress
+    sniffer.io.writeAddressEnd := io.control.write_address_end
+    sniffer.io.writeAddressSet.payload := io.control.write_address
+    sniffer.io.writeAddressSet.valid := io.commands.write_address_set
+  } else {
+    io.status.write_address := U(0)
+  }
 
   // Ext space
   val extSpaceReads = StreamFifoCC(UInt(10 bits), 1024, cdPcie, this.clockDomain)

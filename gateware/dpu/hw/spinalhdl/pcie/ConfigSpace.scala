@@ -75,7 +75,7 @@ case class PcieConfigSpace() extends Component {
   val cfg_mgmt_data = Reg(Bits(32 bits)) init B"32'xffffffff"
   val cfg_mgmt_write = Reg(Bool) init False
   io.cfg_mgmt.function_number := B(0)
-  io.cfg_mgmt.addr := cfg_mgmt_addr.asBits >> 2
+  io.cfg_mgmt.addr := cfg_mgmt_addr(11 downto 2).asBits
   io.cfg_mgmt.read := False
   io.cfg_mgmt.write := cfg_mgmt_write
   io.cfg_mgmt.write_data := cfg_mgmt_data
