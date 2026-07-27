@@ -62,8 +62,8 @@ case class VirtioConfigCommon(queueBits: BitCount, numQueues: Int) extends Compo
   val driver_features = Vec.fill(2)(Reg(Bits(32 bits)) init B(0))
   val features_valid = (driver_features & mandatory_features) === mandatory_features
 
-  val config_msix_vector = Reg(UInt(16 bits)) init U(0)
-  val num_queues = U"16'd2"
+  val config_msix_vector = Reg(UInt(16 bits)) init U"16'xFFFF"
+  val num_queues = U(numQueues).resize(16 bits)
 
   val device_status = Reg(Bits(8 bits)) init B(0)
   val config_generation = U"8'd0"
@@ -71,6 +71,13 @@ case class VirtioConfigCommon(queueBits: BitCount, numQueues: Int) extends Compo
 
   val queue_select = queue_select_reg.resize(BigInt(numQueues-1).bitLength)
   val queue_select_valid = queue_select_reg < numQueues
+
+  // Note on the timing here:
+  // The reads are synchronous, so it takes a clock cycle for newly written data to appear, or for the
+  // correct data to appear after changing the selected queue.
+  // This is not a concern for the Wishbone bus, since it will never read and write in the same cycle.
+  // For the `QueueQueryChannel`s, it means we need to delay assertion of `ready` by one cycle to match
+  // the data pipeline delay.
 
   val queue_size = Mem(UInt(16 bits), numQueues).init((0 until numQueues).map(_ => U"16'x40"))
   val queue_msix_vector = Mem(UInt(16 bits), numQueues).init((0 until numQueues).map(_ => U"16'xFFFF"))
@@ -91,15 +98,15 @@ case class VirtioConfigCommon(queueBits: BitCount, numQueues: Int) extends Compo
 
   // Provide queue info to other modules
   io.queue_enable := queue_enable
-  io.queue_size.ready := io.queue_size.valid
+  io.queue_size.ready := RegNext(io.queue_size.valid)
   io.queue_size.data := queue_size.readSync(io.queue_size.queue)
-  io.queue_msix_vector.ready := io.queue_msix_vector.valid
+  io.queue_msix_vector.ready := RegNext(io.queue_msix_vector.valid)
   io.queue_msix_vector.data := queue_msix_vector.readSync(io.queue_msix_vector.queue)
-  io.queue_desc.ready := io.queue_desc.valid
+  io.queue_desc.ready := RegNext(io.queue_desc.valid)
   io.queue_desc.data := (queue_desc_hi.readSync(io.queue_desc.queue) ## queue_desc_lo.readSync(io.queue_desc.queue)).asUInt
-  io.queue_driver.ready := io.queue_driver.valid
+  io.queue_driver.ready := RegNext(io.queue_driver.valid)
   io.queue_driver.data := (queue_driver_hi.readSync(io.queue_driver.queue) ## queue_driver_lo.readSync(io.queue_driver.queue)).asUInt
-  io.queue_device.ready := io.queue_device.valid
+  io.queue_device.ready := RegNext(io.queue_device.valid)
   io.queue_device.data := (queue_device_hi.readSync(io.queue_device.queue) ## queue_device_lo.readSync(io.queue_device.queue)).asUInt
 
   io.bus.DAT_MISO := B(0)
@@ -161,8 +168,8 @@ case class VirtioConfigCommon(queueBits: BitCount, numQueues: Int) extends Compo
     when (queue_select_valid) {
       switch (io.bus.ADR) {
         is(U(6)) {
-          val queue_size_read = queue_size.readWriteSync(queue_select, io.bus.DAT_MOSI(15 downto 0).asUInt, True, isWrite & io.bus.SEL(2))
-          val queue_msix_vector_read = queue_msix_vector.readWriteSync(queue_select, io.bus.DAT_MOSI(31 downto 16).asUInt, True, isWrite & io.bus.SEL(2))
+          val queue_size_read = queue_size.readWriteSync(queue_select, io.bus.DAT_MOSI(15 downto 0).asUInt, True, ConditionalContext.isTrue() & isWrite & io.bus.SEL(0), duringWrite = doRead)
+          val queue_msix_vector_read = queue_msix_vector.readWriteSync(queue_select, io.bus.DAT_MOSI(31 downto 16).asUInt, True, ConditionalContext.isTrue() & isWrite & io.bus.SEL(2), duringWrite = doRead)
           io.bus.DAT_MISO := queue_msix_vector_read ## queue_size_read
         }
         is(U(7)) {
@@ -172,22 +179,22 @@ case class VirtioConfigCommon(queueBits: BitCount, numQueues: Int) extends Compo
           }
         }
         is(U(8)) {
-          io.bus.DAT_MISO := queue_desc_lo.readWriteSync(queue_select, io.bus.DAT_MOSI.asUInt, True, isWrite).asBits
+          io.bus.DAT_MISO := queue_desc_lo.readWriteSync(queue_select, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
         }
         is(U(9)) {
-          io.bus.DAT_MISO := queue_desc_hi.readWriteSync(queue_select, io.bus.DAT_MOSI.asUInt, True, isWrite).asBits
+          io.bus.DAT_MISO := queue_desc_hi.readWriteSync(queue_select, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
         }
         is(U(10)) {
-          io.bus.DAT_MISO := queue_driver_lo.readWriteSync(queue_select, io.bus.DAT_MOSI.asUInt, True, isWrite).asBits
+          io.bus.DAT_MISO := queue_driver_lo.readWriteSync(queue_select, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
         }
         is(U(11)) {
-          io.bus.DAT_MISO := queue_driver_hi.readWriteSync(queue_select, io.bus.DAT_MOSI.asUInt, True, isWrite).asBits
+          io.bus.DAT_MISO := queue_driver_hi.readWriteSync(queue_select, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
         }
         is(U(12)) {
-          io.bus.DAT_MISO := queue_device_lo.readWriteSync(queue_select, io.bus.DAT_MOSI.asUInt, True, isWrite).asBits
+          io.bus.DAT_MISO := queue_device_lo.readWriteSync(queue_select, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
         }
         is(U(13)) {
-          io.bus.DAT_MISO := queue_device_hi.readWriteSync(queue_select, io.bus.DAT_MOSI.asUInt, True, isWrite).asBits
+          io.bus.DAT_MISO := queue_device_hi.readWriteSync(queue_select, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
         }
       }
     }
