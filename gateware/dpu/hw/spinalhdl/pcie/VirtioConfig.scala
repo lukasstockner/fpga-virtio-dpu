@@ -56,8 +56,7 @@ case class VirtioConfigCommon(queueBits: BitCount, numQueues: Int) extends Compo
   // TODO: Relax?
   // VIRTIO_F_VERSION_1(32)
   // VIRTIO_F_RING_PACKED(34)
-  // VIRTIO_F_NOTIFICATION_DATA(38)
-  val mandatory_features = Vec(B"32'b0", B"32'b1000101")
+  val mandatory_features = Vec(B"32'b0", B"32'b101")
   val driver_feature_select = Reg(UInt(32 bits)) init U(0)
   val driver_features = Vec.fill(2)(Reg(Bits(32 bits)) init B(0))
   val features_valid = (driver_features & mandatory_features) === mandatory_features
@@ -211,6 +210,9 @@ case class VirtioConfigNotify(queueBits: BitCount) extends Component {
 
   io.bus.DAT_MISO := B(0)
   io.bus.ACK := io.bus.CYC & io.bus.STB
+
+  // Might be 2- or 4-byte, depending on whether VIRTIO_F_NOTIFICATION_DATA was negotiated.
+  // Can just check io.bus.SEL here to find out, but we don't use the extended data anyways at the moment.
 
   io.queue_kick.valid := io.bus.ACK
   io.queue_kick.payload := io.bus.DAT_MOSI(queueBits.value-1 downto 0).asUInt
