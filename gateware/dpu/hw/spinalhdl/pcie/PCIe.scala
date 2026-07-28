@@ -270,7 +270,7 @@ case class PcieSystem(with_ila: Boolean, with_drp: Boolean, with_sniffer: Boolea
     val config = VirtioConfig(1 bits, 2)
     bar.io.bus <> config.io.bus
 
-    val queues = VirtioQueueHandler(1 bits, 9216, 8)
+    val queues = VirtioQueueHandler(1 bits, 16384, 8)
     queues.io.req >> rqBus
     queues.io.rsp << rcBus
 

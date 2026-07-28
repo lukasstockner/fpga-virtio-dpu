@@ -329,7 +329,7 @@ case class PcieRCDescriptor() extends Bundle {
   val poisoned = Bool()
   val reserved2 = Bool()
   val requester = Bits(16 bits)
-  val tag = Bits(8 bits)
+  val tag = UInt(8 bits)
   val completerFunc = UInt(8 bits)
   val completerBus = UInt(8 bits)
   val reserved3 = Bool()
