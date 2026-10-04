@@ -42,6 +42,7 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
     val slot = UInt(1 bits)
   }
 
+  // Default state for query channels when not driven by FSM
   io.queue_size.queue := U(0)
   io.queue_size.valid := False
   io.queue_msix_vector.queue := U(0)
@@ -53,11 +54,12 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
   io.queue_device.queue := U(0)
   io.queue_device.valid := False
 
+  // Multiplex poll and reader requests. Poll has priority.
   val pollReq = Stream (Fragment(TLP(TLP_RQ_User())))
   val readerReq = Stream (Fragment(TLP(TLP_RQ_User())))
-
   StreamArbiterFactory.lowerFirst.noLock.onArgs(pollReq, readerReq) >> io.req
 
+  // Demultiplex poll and reader responses by tag.
   val pollRsp = Stream (Fragment(TLP(TLP_RC_User())))
   val readerRsp = Stream (Fragment(TLP(TLP_RC_User())))
   val dispatcher = new Area {
@@ -125,13 +127,14 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
   val reassemblyMemState = Vec.fill(2)(Reg(UInt(3 bits)) init U(0))
   val reassemblyMemFree = reassemblyMemState.map(_ === U(0)).orR
 
+  // Tracks whether the given VQ is known to need a reassembly memory.
+  val blockedByReassembly = Reg(Bits(numQueues bits)) init B(0)
+
+  // Queue for DMA iovec read requests.
   val readQueue = StreamFifo(ReadSlotEntry(), 4)
   readQueue.io.push.payload.assignFromBits(B(0).resize(97 + reassemblyPosBits bits))
   readQueue.io.push.valid := False
   readQueue.io.pop.ready := False
-
-  // Tracks whether the given VQ is known to need a reassembly memory.
-  val needsReassembly = Reg(Bits(numQueues bits)) init B(0)
 
   // Holds available write iovecs.
   // Has space for two full messages per queue (one being fetched, one being written).
@@ -139,10 +142,10 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
   val writeDescriptorLength = Mem(UInt(32 bits), descPerMessage * 2 * numQueues)
   // 0 = free, 1 = being filled, 2 = valid, 3 = being processed
   val writeDescriptorState = Vec.fill(numQueues)(Vec.fill(2)(Reg(UInt(2 bits)) init U(0)))
-  // State 1 is also okay, means we're in the middle of a message
+  // State 1 is also okay, means we're in the middle of a message, so we can keep polling the queue
   val writeDescriptorFree = writeDescriptorState.map(_.map(state => state === U(0) | state === U(1)).orR).asBits
 
-  // Tracks which descriptor to poll next.
+  // Tracks which descriptor position to poll next within each queue.
   val queuePtrs = Mem(UInt(32 bits), numQueues)
   queuePtrs.init((0 until numQueues).map(_ => U(0)))
 
@@ -151,24 +154,37 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
   // - Whether we got a kick for the VQ
   // - Whether we have space for write descriptors
   // - Whetver we need a reassembly buffer and, if yes, whether one is available
-  val doPoll = io.queue_enable & needsPoll & writeDescriptorFree & (~needsReassembly | reassemblyMemFree.asBits.resized)
+  val doPoll = io.queue_enable & needsPoll & writeDescriptorFree & (~blockedByReassembly | reassemblyMemFree.asBits.resized)
 
+  // FSM for polling queues, reading descriptors and filling read/write iovec buffers.
   val poller = new StateMachine {
+    // Which queue is being polled.
     val pollIndex = Reg(UInt(queueBits))
+    // Host address of the queue's descriptors.
     val pollAddr = Reg(UInt(64 bits))
+    // Content of the descriptor being read.
     val pollData = Reg(Bits(128 bits))
+    // Which descriptor to poll.
     val queuePtr = queuePtrs.readSync(pollIndex)
 
+    // Whether we're in the middle of a descriptor chain representing one message (= the previous descriptor had the NEXT flag)
     val inChain = Reg(Bool) init False
 
+    // Whether we already picked a write iovec slot.
     val haveWriteSlot = Reg(Bool) init False
+    // Which write iovec slot we picked.
     val writeSlot = Reg(UInt(1 bits))
+    // Which position in the write iovec slot we last filled (in case of chained descriptors).
     val writeSlotPos = Reg(UInt(descIndexBits bits)) init U(0)
 
+    // Whether we already picked a read data slot.
     val haveReadSlot = Reg(Bool) init False
+    // Which read data slot we picked.
     val readSlot = Reg(UInt(1 bits))
+    // Which position in the read data slot we're in.
     val readSlotPos = Reg(UInt(reassemblyPosBits bits)) init U(0)
 
+    // Entry point state: Check if we have a chain to poll, and if yes, fetch its descriptor region address.
     val poll = new State with EntryPoint {
       whenIsActive {
         when (doPoll.orR) {
@@ -198,6 +214,7 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
     pollReq.payload.fragment.data := B(0)
     pollReq.payload.fragment.keep_dw := B(0)
     pollReq.payload.fragment.user.assignFromBits(B"62'b0")
+    // Send a DMA read request to fetch the descriptor.
     val sendRequest = new State {
       whenIsActive {
         // Ensure pollAddr alignmenmt
@@ -236,6 +253,7 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
       }
     }
     pollRsp.ready := False
+    // Receive the DMA read completion's first fragment (header + one DW)
     val recvCompletion: State = new State {
       // Receive completion TLP descriptor and first DW
       whenIsActive {
@@ -281,8 +299,8 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
         }
       }
     }
+    // Receive the DMA read completion's second fragment (three DWs)
     val recvData = new State {
-      // Receive second beat of completion TLP, which must have three DWs
       whenIsActive {
         pollRsp.ready := True
         when (pollRsp.fire) {
@@ -296,25 +314,33 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
 
           pollData(127 downto 32) := pollRsp.payload.fragment.data(95 downto 0)
 
+          // Read queue size since we'll need it in the next state
+          io.queue_size.valid := True
+          io.queue_size.queue := pollIndex
+
           // To get here, we must have had one DW in the initial beat,
           // and we only read 4 total, so if we get 3 in the second beat, we're done.
           goto(handle)
         }
       }
     }
+    // Process the descriptor we just read.
     val handle = new State {
       whenIsActive {
+        // iovec address
         val descAddr = pollData(63 downto 0).asUInt
+        // iovec length
         val descLen = pollData(95 downto 64).asUInt
+        // Descriptor flags
         val flagNext = pollData(112)
         val flagWrite = pollData(113)
         val flagIndirect = pollData(113)
         val flagAvail = pollData(119)
         val flagUsed = pollData(127)
 
-        // Todo: Prefetch from poll state to save 1 cycle
-        io.queue_size.valid := True
-        io.queue_size.queue := pollIndex
+        val consumedDesc = Bool()
+        consumedDesc := False
+
         when (io.queue_size.ready) {
           when (flagAvail === flagUsed) {
             // Descriptor is not available.
@@ -326,9 +352,12 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
             needsPoll(pollIndex) := False
             goto(poll)
           } otherwise {
+            // Descriptor is available.
             when (flagWrite) {
+              // Descriptor holds writable iovec, so push it into a write slot.
               val index = UInt(queueBits.value + 1 + descIndexBits bits)
               when (!haveWriteSlot) {
+                // Allocate a write slot.
                 // We can only be here if at least one slot was free, so if 0 isn't, 1 must be.
                 val slot = Mux(writeDescriptorState(pollIndex)(0) === U(0), U(0), U(1))
                 when (writeDescriptorState(pollIndex)(slot) =/= U(0)) {
@@ -338,67 +367,78 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
                 writeSlot := slot
                 haveWriteSlot := True
                 index := (pollIndex ## slot ## U(0).resize(descIndexBits bits)).asUInt
-                writeSlotPos := 1
-                // If this is a single-write-descriptor message, immediately transition to valid, otherwise filling
+                writeSlotPos := 0
+                // If this is a single-write-descriptor message, immediately transition to valid, otherwise to filling
                 writeDescriptorState(pollIndex)(slot) := Mux(flagNext, U"2'd1", U"2'd2")
               } otherwise {
-                index := (pollIndex ## writeSlot ## writeSlotPos).asUInt
-                // This will count one past the end, so we can use it as "num of slots used" when processing later
+                index := (pollIndex ## writeSlot ## (writeSlotPos + 1)).asUInt
                 writeSlotPos := writeSlotPos + 1
               }
               writeDescriptorAddr.write(index, descAddr, ConditionalContext.isTrue())
               writeDescriptorLength.write(index, descLen, ConditionalContext.isTrue())
-              goto(poll)
 
               // Write descriptor means we're done with read descriptors.
               // Therefore, if we have a read slot, mark it queue-complete.
+              // This would also be done on the last descriptor in the chain, but this way
+              // we start the DMA read a bit faster.
               when (haveReadSlot) {
                 reassemblyMemState(readSlot) := U"3'd2"
               }
+
+              consumedDesc := True
+              goto(poll)
             } otherwise {
+              // Descriptor holds readable iovec, so make sure we have a buffer for it and push to the read queue.
               readQueue.io.push.payload.addr := descAddr
               readQueue.io.push.payload.length := descLen
               when (haveReadSlot) {
+                // We already have a read slot, so fill it.
                 readQueue.io.push.payload.slot := readSlot
                 readQueue.io.push.payload.pos := readSlotPos
-
-                val newSlotPos = readSlotPos + descLen.resized
-                when (newSlotPos < readSlotPos) {
-                  // Overflow
-                  io.pollerErr := U(16)
-                }
-                readSlotPos := newSlotPos
 
                 // Push into queue
                 readQueue.io.push.valid := True
                 when (readQueue.io.push.ready) {
+                  // Advance read buffer position
+                  val newSlotPos = readSlotPos + descLen.resized
+                  when (newSlotPos < readSlotPos) {
+                    // Overflow
+                    io.pollerErr := U(16)
+                  }
+                  readSlotPos := newSlotPos
+
+                  consumedDesc := True
                   goto(poll)
                 }
               } elsewhen (reassemblyMemFree) {
+                // We don't have a read slot yet, but there is a free one, so allocate it.
                 // We can only be here if at least one slot was free, so if 0 isn't, 1 must be.
                 val slot = Mux(reassemblyMemState(0) === U(0), U(0), U(1))
                 when (reassemblyMemState(slot) =/= U(0)) {
                   io.pollerErr := U(17)
                 }
 
-                haveReadSlot := True
-                // Clearing here means we won't get blocked for the next read descriptor of this message,
-                // since technically the slot is no longer free now so doPoll would mask out the queue otherwise
-                needsReassembly(pollIndex) := False
-                readSlot := slot
                 readQueue.io.push.payload.slot := slot
-                readSlotPos := descLen.resized
                 readQueue.io.push.payload.pos := U(0)
-                // If this is a single-descriptor message, immediately transition to queue-complete, otherwise filling
-                reassemblyMemState(slot) := Mux(flagNext, U"3'd1", U"3'd2")
 
                 // Push into queue
                 readQueue.io.push.valid := True
                 when (readQueue.io.push.ready) {
+                  haveReadSlot := True
+                  readSlot := slot
+                  readSlotPos := descLen.resized
+                  // If this is a single-descriptor message, immediately transition to queue-complete, otherwise filling
+                  reassemblyMemState(slot) := Mux(flagNext, U"3'd1", U"3'd2")
+                  // Clearing here means we won't get blocked for the next read descriptor of this message,
+                  // since technically the slot is no longer free now so doPoll would mask out the queue otherwise
+                  blockedByReassembly(pollIndex) := False
+
+                  consumedDesc := True
                   goto(poll)
                 }
               } otherwise {
-                needsReassembly(pollIndex) := True
+                // We don't have a read slot yet, and there is no free one, so re-queue with needsReassembly set.
+                blockedByReassembly(pollIndex) := True
                 // No need to clean up here, read descriptors must come first so we can't have a write slot yet
                 when (haveWriteSlot) {
                   io.pollerErr := U(18)
@@ -407,36 +447,41 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
               }
             }
 
-            // Advance to next descriptor
-            val nextQueuePtr = queuePtr + 1
-            queuePtrs.write(pollIndex, Mux(nextQueuePtr === io.queue_size.data, U(0), nextQueuePtr))
-            when (!flagNext) {
-              // No next descriptor -> we're done here.
+            // Advance to next descriptor, if we succesfully consumed this one (instead of e.g. failing to allocate a read buffer)
+            when (consumedDesc) {
+              val nextQueuePtr = queuePtr + 1
+              queuePtrs.write(pollIndex, Mux(nextQueuePtr === io.queue_size.data, U(0), nextQueuePtr))
+              when (!flagNext) {
+                // No next descriptor -> we're done here.
 
-              // Mark write slot as ready, if we had one (for more than one descriptor, otherwise see above)
-              when (haveWriteSlot) {
-                writeDescriptorState(pollIndex)(writeSlot) := U"2'd2"
-              }
-              haveWriteSlot := False
+                // Mark write slot as ready, if we had one (for more than one descriptor, otherwise see above)
+                when (haveWriteSlot) {
+                  writeDescriptorState(pollIndex)(writeSlot) := U"2'd2"
+                }
+                haveWriteSlot := False
 
-              // Same for read (except queue-complete, not ready)
-              when (haveReadSlot) {
-                reassemblyMemState(readSlot) := U"3'd2"
+                // Same for read (except queue-complete, not ready)
+                when (haveReadSlot) {
+                  reassemblyMemState(readSlot) := U"3'd2"
+                }
+                haveReadSlot := False
               }
-              haveReadSlot := False
+
+              inChain := flagNext
             }
-
-            inChain := flagNext
           }
         }
       }
     }
   }
 
+  // FSM for performing DMA reads to load the data in readable iovecs.
   val reader = new StateMachine {
     val entry = Reg(ReadSlotEntry())
 
-    // Memory realignment:
+    // Helper for writing received data to our memory.
+    //
+    // The tricky part is realignment:
     // We might get writes at arbitrary byte positions, but can only perform one masked write per cycle.
     // We could just split unaligned data into two writes, but for a burst of full 16B beats, that would halve throughput.
     // Therefore, use a realignment register!
@@ -449,7 +494,7 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
 
     val writeEnable = Bool()
     val writeData = Bits(128 bits)  // Data to be written. Always starts at the LSB (so, not rotated for alignment).
-    val writeLen = UInt(5 bits)  // 0 - 16. 0 means "flush pending"
+    val writeLen = UInt(5 bits)  // 0 - 16. Amount of data to be written. 0 means "flush pending"
     writeEnable := False
     writeData := B(0)
     writeLen := U(0)
@@ -497,6 +542,7 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
       writePendingMask := writeNextMask
     }
 
+    // Entry point state: Wait for an iovec in the queue.
     val idle = new State with EntryPoint {
       whenIsActive {
         readQueue.io.pop.ready := True
@@ -511,6 +557,8 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
     readerReq.payload.fragment.data := B(0)
     readerReq.payload.fragment.keep_dw := B(0)
     readerReq.payload.fragment.user.assignFromBits(B"62'b0")
+    // Send a DMA read request to read the data.
+    // Each iovec might require multiple requests, so we might come back here a few times before returning to idle.
     val sendRequest = new State {
       whenIsActive {
         // TODO: Handle buffers that aren't DW-aligned!
@@ -519,6 +567,8 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
           io.readerErr := U(1)
         }
 
+        // A single read request may not extend past the end of the page, and may not exceed 512B (MRRS).
+        // Additionally, of course we don't want to read past the end of the iovec.
         // TODO: Make sure the optimizer skips the higher bits here
         val pageEnd = (entry.addr + U"13'x1000") & U"64'xFFFFFFFFFFFFF000"
         val pageMaxLen = (pageEnd - entry.addr).resize(32 bits)
@@ -550,8 +600,9 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
         readerReq.payload.last := True
         readerReq.payload.fragment.data := desc.asBits
         readerReq.payload.fragment.keep_dw := B"4'b1111"
+        // Build first and last DW byte masks.
         switch(readLen) {
-          // Assumes DW alignment
+          // Assumes DW alignment, so we only get a non-1111 mask if we only read less than one DW.
           is(U(0)) {
             // Should not happen
             io.readerErr := U(2)
@@ -597,10 +648,11 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
         }
       }
     }
-    val lastCompletion = Reg(Bool)
+    val lastCompletion = Reg(Bool)  // Whether this completion is the last one for the current request.
     readerRsp.ready := False
+    // Receive the first fragment (header + one DW) of a DMA read completion.
+    // Each request might generate multiple completions, so we might come back here a few times before returning to sendRequest.
     val recvCompletion: State = new State {
-      // Receive completion TLP descriptor and first DW
       whenIsActive {
         readerRsp.ready := True
         when (readerRsp.fire) {
@@ -616,7 +668,7 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
           val mask = readerRsp.payload.fragment.user.byte_en(15 downto 12)
           val dataLen = U(4) - CountLeadingZeroes(mask)
 
-          // Write
+          // Write the first DW to our buffer
           writeLen := dataLen.resize(5 bits)
           writeData(31 downto 0) := readerRsp.payload.fragment.data(127 downto 96)
           writeEnable := True
@@ -644,6 +696,8 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
         }
       }
     }
+    // Receive data fragments of a DMA read completion.
+    // Each completion might consist of several fragments, so we might come back here a few times before returning to recvCompletion.
     val recvData = new State {
       // Receive data section of completion TLP
       whenIsActive {
@@ -653,7 +707,7 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
           val mask = readerRsp.payload.fragment.user.byte_en(15 downto 0)
           val dataLen = U(16) - CountLeadingZeroes(mask)
 
-          // Write
+          // Write to our buffer
           writeLen := dataLen
           writeData := readerRsp.payload.fragment.data
           writeEnable := True
@@ -690,7 +744,14 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
           reassemblyMemState(entry.slot) := U"3'd3"
         }
 
-        goto(idle)
+        // Slight optimization: Already attempt to pop the next iovec from the queue without going through idle.
+        readQueue.io.pop.ready := True
+        when (readQueue.io.pop.fire) {
+          entry := readQueue.io.pop.payload
+          goto(sendRequest)
+        } otherwise {
+          goto(idle)
+        }
       }
     }
   }
