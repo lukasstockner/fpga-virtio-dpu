@@ -51,7 +51,8 @@ case class VirtioQueueReader(reassemblyBytes: Int) extends Component {
     reassemblyLen(nextSlot) := U(0, reassemblyPosBits)
   }
 
-  new StateMachine {
+  val fsm = new StateMachine {
+    // TODO: Could maybe just use readQueue.io.pop.payload and only pop at the end?
     val entry = Reg(readQueue.io.pop.payloadType)
 
     // Helper for writing received data to our memory.
@@ -127,11 +128,7 @@ case class VirtioQueueReader(reassemblyBytes: Int) extends Component {
         }
       }
     }
-    io.req.valid := False
-    io.req.payload.last := False
-    io.req.payload.fragment.data := B(0)
-    io.req.payload.fragment.keep_dw := B(0)
-    io.req.payload.fragment.user.assignFromBits(B"62'b0")
+    io.req.setIdle()
     // Send a DMA read request to read the data.
     // Each iovec might require multiple requests, so we might come back here a few times before returning to idle.
     val sendRequest = new State {
@@ -224,7 +221,7 @@ case class VirtioQueueReader(reassemblyBytes: Int) extends Component {
       }
     }
     val lastCompletion = Reg(Bool)  // Whether this completion is the last one for the current request.
-    io.rsp.ready := False
+    io.rsp.setBlocked()
     // Receive the first fragment (header + one DW) of a DMA read completion.
     // Each request might generate multiple completions, so we might come back here a few times before returning to sendRequest.
     val recvCompletion: State = new State {

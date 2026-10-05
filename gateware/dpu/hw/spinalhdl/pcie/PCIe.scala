@@ -274,14 +274,14 @@ case class PcieSystem(with_ila: Boolean, with_drp: Boolean, with_sniffer: Boolea
     queues.io.req >> rqBus
     queues.io.rsp << rcBus
 
-    queues.io.queue_size <> config.io.queue_size
-    config.io.queue_msix_vector.setIdle()
-    queues.io.queue_desc <> config.io.queue_desc
-    config.io.queue_driver.setIdle()
-    config.io.queue_device.setIdle()
+    queues.io.queue_info <> config.io.queue_info
     queues.io.queue_enable := config.io.queue_enable
 
     queues.io.queue_kick << config.io.queue_kick
+
+    // TODO: Replace this (auto-completes all messages) with an actual application
+    queues.io.queue_complete.payload := OHToUInt(OHMasking.first(queues.io.queue_ready))
+    queues.io.queue_complete.valid := queues.io.queue_ready.orR
   })
 
   // Connect status

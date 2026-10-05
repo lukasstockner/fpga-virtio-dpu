@@ -8,18 +8,31 @@ import spinal.lib.fsm.StateMachine
 import spinal.lib.fsm.State
 import spinal.lib.fsm.EntryPoint
 
+case class PackedDescriptor() extends Bundle {
+  val addr = UInt(64 bits)
+  val length = UInt(32 bits)
+  val id = UInt(16 bits)
+  val flag_next = Bool()
+  val flag_write = Bool()
+  val flag_indirect = Bool()
+  val reserved1 = Bits(4 bits)
+  val flag_avail = Bool()
+  val reserved2 = Bits(7 bits)
+  val flag_used = Bool()
+}
+
 // TODO: Generalize
 case class DemultiplexTLP() extends Component {
   val io = new Bundle {
     val joined = slave Stream (Fragment(TLP(TLP_RC_User())))
     val a = master Stream (Fragment(TLP(TLP_RC_User())))
     val b = master Stream (Fragment(TLP(TLP_RC_User())))
+    val c = master Stream (Fragment(TLP(TLP_RC_User())))
   }
 
   val active = Reg(Bool) init False
-  val toAReg = Reg(Bool)
-  val toA = Bool()
-  toA := toAReg
+  val tagReg = Reg(UInt(8 bits))
+  val tag = CombInit(tagReg)
   when (active && io.joined.lastFire) {
     active := False
   }
@@ -27,24 +40,27 @@ case class DemultiplexTLP() extends Component {
     active := !io.joined.isLast
     val desc = PcieRCDescriptor()
     desc.assignFromBits(io.joined.payload.fragment.data(95 downto 0))
-    toA := desc.tag === U(1)
-    toAReg := toA
-    io.joined.ready := Mux(toA, io.a.ready, io.b.ready)
-    io.a.valid := io.joined.valid & (toA === True)
-    io.b.valid := io.joined.valid & (toA === False)
-  } otherwise {
-    io.joined.ready := active & Mux(toA, io.a.ready, io.b.ready)
-    io.a.valid := io.joined.valid & active & (toA === True)
-    io.b.valid := io.joined.valid & active & (toA === False)
+    tagReg := desc.tag
+    tag := desc.tag
   }
+  io.joined.ready := tag.mux(
+    U(1) -> (io.a.ready),
+    U(2) -> (io.b.ready),
+    U(3) -> (io.c.ready),
+    default -> False,
+  )
+  io.a.valid := io.joined.valid & (tag === U(1))
+  io.b.valid := io.joined.valid & (tag === U(2))
+  io.c.valid := io.joined.valid & (tag === U(3))
   io.a.payload := io.joined.payload
   io.b.payload := io.joined.payload
+  io.c.payload := io.joined.payload
 }
 
 case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPerMessage: Int) extends Component {
   val numQueues = 1 << queueBits.value
   val io = new Bundle {
-    val queue_size = master(QueueQueryChannel(queueBits, UInt(16 bits)))
+    val queue_info = master(QueueQueryChannel(queueBits, VirtioQueueInfo()))
     val queue_desc = master(QueueQueryChannel(queueBits, UInt(64 bits)))
     val queue_enable = in Bits(numQueues bits)
 
@@ -56,18 +72,23 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
 
     // Indication that a VQ has a message ready for processing
     val queue_ready = out Bits(numQueues bits)
+    val queue_complete = slave Stream (UInt(queueBits))
 
     val pollerErr = out port UInt(8 bits)
     val readerErr = out port UInt(8 bits)
   }
 
+  val queue_info_multiplexer = QueueQueryMultiplex(queueBits, VirtioQueueInfo())
+  queue_info_multiplexer.io.joined <> io.queue_info
+
   // FSM for polling queues, reading descriptors and filling read/write iovec buffers.
   val poller = VirtioQueuePoller(queueBits, reassemblyBytes, descPerMessage)
   poller.io.err <> io.pollerErr
-  poller.io.queue_desc <> io.queue_desc
-  poller.io.queue_size <> io.queue_size
+  poller.io.queue_info <> queue_info_multiplexer.io.a
   poller.io.queue_enable <> io.queue_enable
   poller.io.queue_kick << io.queue_kick
+  poller.io.queue_ready <> io.queue_ready
+  poller.io.queue_complete << io.queue_complete
 
   // FSM for performing DMA reads to load the data in readable iovecs.
   val reader = VirtioQueueReader(reassemblyBytes)
@@ -75,13 +96,19 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
   reader.io.next_slot >> poller.io.next_read_slot
   reader.io.err <> io.readerErr
 
-  // Multiplex poll and reader requests. Poll has priority.
-  StreamArbiterFactory.lowerFirst.noLock.onArgs(poller.io.req, reader.io.req) >> io.req
+  // FSM for marking descriptors as used.
+  val completer = VirtioQueueCompleter(queueBits)
+  completer.io.cmds << poller.io.complete_cmds
+  completer.io.queue_info <> queue_info_multiplexer.io.b
+
+  // Multiplex poll and reader requests. Poll has priority, then completer, finally reader.
+  StreamArbiterFactory.lowerFirst.noLock.onArgs(poller.io.req, completer.io.req, reader.io.req) >> io.req
 
   // Demultiplex responses by tag.
   val demux = DemultiplexTLP()
   demux.io.a >> poller.io.rsp
   demux.io.b >> reader.io.rsp
+  demux.io.c >> completer.io.rsp
   demux.io.joined << io.rsp
 
   /* To avoid blocking the single descriptor-poller that's shared across all VQs,

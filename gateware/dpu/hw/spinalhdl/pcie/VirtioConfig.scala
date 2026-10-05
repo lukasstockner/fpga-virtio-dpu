@@ -32,16 +32,37 @@ case class QueueQueryChannel[T <: Data](queueBits: BitCount, dataType: HardType[
   }
 }
 
+case class VirtioQueueInfo() extends Bundle {
+  val size = UInt(16 bits)
+  val msix_vector = UInt(16 bits)
+  val desc = UInt(64 bits)
+  val driver = UInt(64 bits)
+  val device = UInt(64 bits)
+}
+
+// TODO: Generalize
+case class QueueQueryMultiplex[T <: Data](queueBits: BitCount, dataType: HardType[T]) extends Component {
+  val io = new Bundle {
+    val joined = master(QueueQueryChannel(queueBits, dataType))
+    val a = slave(QueueQueryChannel(queueBits, dataType))
+    val b = slave(QueueQueryChannel(queueBits, dataType))
+  }
+
+  io.joined.queue := Mux(io.a.valid, io.a.queue, io.b.queue)
+  io.joined.valid := io.a.valid | io.b.valid
+  val lastSource = RegNextWhen(io.a.valid, io.a.valid | io.b.valid)
+  io.a.ready := lastSource & io.joined.ready
+  io.b.ready := !lastSource & io.joined.ready
+  io.a.data := io.joined.data
+  io.b.data := io.joined.data
+}
+
 case class VirtioConfigCommon(queueBits: BitCount, numQueues: Int) extends Component {
   val io = new Bundle {
     // 64B -> 16 DW -> 4 bit address
     val bus = slave(new Wishbone(WishboneConfig(4, 32, selWidth = 4)))
 
-    val queue_size = slave(QueueQueryChannel(queueBits, UInt(16 bits)))
-    val queue_msix_vector = slave(QueueQueryChannel(queueBits, UInt(16 bits)))
-    val queue_desc = slave(QueueQueryChannel(queueBits, UInt(64 bits)))
-    val queue_driver = slave(QueueQueryChannel(queueBits, UInt(64 bits)))
-    val queue_device = slave(QueueQueryChannel(queueBits, UInt(64 bits)))
+    val queue_info = slave(QueueQueryChannel(queueBits, VirtioQueueInfo()))
     val queue_enable = out Bits(numQueues bits)
   }
 
@@ -105,16 +126,12 @@ case class VirtioConfigCommon(queueBits: BitCount, numQueues: Int) extends Compo
 
   // Provide queue info to other modules
   io.queue_enable := queue_enable
-  io.queue_size.ready := RegNext(io.queue_size.valid)
-  io.queue_size.data := queue_size.readSync(io.queue_size.queue)
-  io.queue_msix_vector.ready := RegNext(io.queue_msix_vector.valid)
-  io.queue_msix_vector.data := queue_msix_vector.readSync(io.queue_msix_vector.queue)
-  io.queue_desc.ready := RegNext(io.queue_desc.valid)
-  io.queue_desc.data := (queue_desc_hi.readSync(io.queue_desc.queue) ## queue_desc_lo.readSync(io.queue_desc.queue)).asUInt
-  io.queue_driver.ready := RegNext(io.queue_driver.valid)
-  io.queue_driver.data := (queue_driver_hi.readSync(io.queue_driver.queue) ## queue_driver_lo.readSync(io.queue_driver.queue)).asUInt
-  io.queue_device.ready := RegNext(io.queue_device.valid)
-  io.queue_device.data := (queue_device_hi.readSync(io.queue_device.queue) ## queue_device_lo.readSync(io.queue_device.queue)).asUInt
+  io.queue_info.ready := RegNext(io.queue_info.valid)
+  io.queue_info.data.size := queue_size.readSync(io.queue_info.queue)
+  io.queue_info.data.msix_vector := queue_msix_vector.readSync(io.queue_info.queue)
+  io.queue_info.data.desc := (queue_desc_hi.readSync(io.queue_info.queue) ## queue_desc_lo.readSync(io.queue_info.queue)).asUInt
+  io.queue_info.data.driver := (queue_driver_hi.readSync(io.queue_info.queue) ## queue_driver_lo.readSync(io.queue_info.queue)).asUInt
+  io.queue_info.data.device := (queue_device_hi.readSync(io.queue_info.queue) ## queue_device_lo.readSync(io.queue_info.queue)).asUInt
 
   io.bus.DAT_MISO := B(0)
   io.bus.ACK := False
@@ -347,11 +364,7 @@ case class VirtioConfig(queueBits: BitCount, numQueues: Int) extends Component {
   val io = new Bundle {
     val bus = slave(new Wishbone(WishboneConfig(20, 32, selWidth = 4)))
 
-    val queue_size = slave(QueueQueryChannel(queueBits, UInt(16 bits)))
-    val queue_msix_vector = slave(QueueQueryChannel(queueBits, UInt(16 bits)))
-    val queue_desc = slave(QueueQueryChannel(queueBits, UInt(64 bits)))
-    val queue_driver = slave(QueueQueryChannel(queueBits, UInt(64 bits)))
-    val queue_device = slave(QueueQueryChannel(queueBits, UInt(64 bits)))
+    val queue_info = slave(QueueQueryChannel(queueBits, VirtioQueueInfo()))
     val queue_enable = out Bits(numQueues bits)
 
     val queue_kick = master Flow(UInt(queueBits))
@@ -378,11 +391,7 @@ case class VirtioConfig(queueBits: BitCount, numQueues: Int) extends Component {
   val msiXVec = VirtioMsiXVec()
   val msiXPba = VirtioMsiXPba()
 
-  io.queue_size <> common.io.queue_size
-  io.queue_msix_vector <> common.io.queue_msix_vector
-  io.queue_desc <> common.io.queue_desc
-  io.queue_driver <> common.io.queue_driver
-  io.queue_device <> common.io.queue_device
+  io.queue_info <> common.io.queue_info
   io.queue_enable := common.io.queue_enable
 
   io.queue_kick << notify_.io.queue_kick
