@@ -24,6 +24,12 @@ case class QueueQueryChannel[T <: Data](queueBits: BitCount, dataType: HardType[
     this.ready <> that.ready
     this.data <> that.data
   }
+
+  def setIdle(): this.type = {
+    this.valid := False
+    this.queue.assignDontCare()
+    this
+  }
 }
 
 case class VirtioConfigCommon(queueBits: BitCount, numQueues: Int) extends Component {

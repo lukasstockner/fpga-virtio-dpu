@@ -275,10 +275,10 @@ case class PcieSystem(with_ila: Boolean, with_drp: Boolean, with_sniffer: Boolea
     queues.io.rsp << rcBus
 
     queues.io.queue_size <> config.io.queue_size
-    queues.io.queue_msix_vector <> config.io.queue_msix_vector
+    config.io.queue_msix_vector.setIdle()
     queues.io.queue_desc <> config.io.queue_desc
-    queues.io.queue_driver <> config.io.queue_driver
-    queues.io.queue_device <> config.io.queue_device
+    config.io.queue_driver.setIdle()
+    config.io.queue_device.setIdle()
     queues.io.queue_enable := config.io.queue_enable
 
     queues.io.queue_kick << config.io.queue_kick
