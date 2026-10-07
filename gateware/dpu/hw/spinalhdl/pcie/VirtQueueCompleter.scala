@@ -8,7 +8,7 @@ import spinal.lib.fsm.StateMachine
 import spinal.lib.fsm.State
 import spinal.lib.fsm.EntryPoint
 
-case class CompleteEntry(queueBits: BitCount) extends Bundle {
+case class CompleteReq(queueBits: BitCount) extends Bundle {
   // Which queue the completion belongs to.
   val queue = UInt(queueBits)
   // How many descriptors this message used.
@@ -25,7 +25,7 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
     val req = master Stream (Fragment(TLP(TLP_RQ_User())))
     val rsp = slave Stream (Fragment(TLP(TLP_RC_User())))
 
-    val cmds = slave Stream (CompleteEntry(queueBits))
+    val cmds = slave Stream (CompleteReq(queueBits))
 
     val queue_info = master(QueueQueryChannel(queueBits, VirtioQueueInfo()))
   }
@@ -41,7 +41,7 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
   io.queue_info.setIdle()
 
   // Queue for completion requests.
-  val cmds = StreamFifo(CompleteEntry(queueBits), 4)
+  val cmds = StreamFifo(CompleteReq(queueBits), 4)
   cmds.io.push << io.cmds
   cmds.io.pop.ready := False
 

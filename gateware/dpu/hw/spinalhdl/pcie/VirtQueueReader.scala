@@ -8,38 +8,57 @@ import spinal.lib.fsm.StateMachine
 import spinal.lib.fsm.State
 import spinal.lib.fsm.EntryPoint
 
-case class ReadSlotEntry(reassemblyPosBits: BitCount) extends Bundle {
+case class IovecReadReq[T <: Data](tagType: HardType[T], reassemblyPosBits: BitCount) extends Bundle {
+  // Address to read from.
   val addr = UInt(64 bits)
+  // Length of data to read.
   val length = UInt(32 bits)
+  // Opaque tag to use when signaling completion.
+  val tag = tagType()
+  // Position in the buffer to read into.
   val pos = UInt(reassemblyPosBits)
+  // Slot to read into.
   val slot = UInt(1 bits)
 }
 
-case class VirtioQueueReader(reassemblyBytes: Int) extends Component {
+case class IovecReadRsp[T <: Data](tagType: HardType[T], reassemblyPosBits: BitCount) extends Bundle {
+  // Tag of the corresponding request.
+  val tag = tagType()
+  // Length of data that is currently in the buffer.
+  val pos = UInt(reassemblyPosBits)
+}
+
+case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: Int) extends Component {
   val reassemblyPosBits = BigInt(reassemblyBytes).bitLength bits
   val io = new Bundle {
     val req = master Stream (Fragment(TLP(TLP_RQ_User())))
     val rsp = slave Stream (Fragment(TLP(TLP_RC_User())))
 
-    val queue = slave Stream (ReadSlotEntry(reassemblyPosBits))
+    val read_req = slave Stream (IovecReadReq(tagType, reassemblyPosBits))
+    val read_rsp = master Flow (IovecReadRsp(tagType, reassemblyPosBits))
 
     // Supplies slot IDs to the poller (marks in-use on transfer)
     val next_slot = master Stream(UInt(1 bits))
+
+    // Channel to receive commands to mark a slot as free
+    val free_cmds = slave Flow (UInt(1 bits))
 
     val err = out port UInt(8 bits)
   }
 
   io.err := U(0)
+  io.req.setIdle()
+  io.rsp.setBlocked()
+  io.read_rsp.setIdle()
 
   // Queue for DMA iovec read requests.
-  val readQueue = StreamFifo(ReadSlotEntry(reassemblyPosBits), 4)
-  readQueue.io.push << io.queue
-  readQueue.io.pop.ready := False
+  val requests = StreamFifo(IovecReadReq(tagType, reassemblyPosBits), 4)
+  requests.io.push << io.read_req
+  requests.io.pop.setBlocked()
 
   // Holds incoming data from DMA reads of readable iovecs.
   // Has space for two full messages (one being read, one being processed).
   val reassembly = Mem(Bits(128 bits), 2 * ((reassemblyBytes + 15)/16))
-  val reassemblyLen = Vec.fill(2)(Reg(UInt(reassemblyPosBits))) // TODO: Do we strictly need entry.pos if we have this?
   val reassemblyFree = Vec.fill(2)(Reg(Bool) init True)
 
   val nextSlot = OHToUInt(OHMasking.first(reassemblyFree))
@@ -48,12 +67,15 @@ case class VirtioQueueReader(reassemblyBytes: Int) extends Component {
   io.next_slot.payload := nextSlot
   when (io.next_slot.fire) {
     reassemblyFree(nextSlot) := False
-    reassemblyLen(nextSlot) := U(0, reassemblyPosBits)
+  }
+
+  when (io.free_cmds.fire) {
+    reassemblyFree(io.free_cmds.payload) := True
   }
 
   val fsm = new StateMachine {
-    // TODO: Could maybe just use readQueue.io.pop.payload and only pop at the end?
-    val entry = Reg(readQueue.io.pop.payloadType)
+    // TODO: Could maybe just use requests.io.pop.payload and only pop at the end?
+    val entry = Reg(requests.io.pop.payloadType)
 
     // Helper for writing received data to our memory.
     //
@@ -121,14 +143,13 @@ case class VirtioQueueReader(reassemblyBytes: Int) extends Component {
     // Entry point state: Wait for an iovec in the queue.
     val idle = new State with EntryPoint {
       whenIsActive {
-        readQueue.io.pop.ready := True
-        when (readQueue.io.pop.fire) {
-          entry := readQueue.io.pop.payload
+        requests.io.pop.ready := True
+        when (requests.io.pop.fire) {
+          entry := requests.io.pop.payload
           goto(sendRequest)
         }
       }
     }
-    io.req.setIdle()
     // Send a DMA read request to read the data.
     // Each iovec might require multiple requests, so we might come back here a few times before returning to idle.
     val sendRequest = new State {
@@ -221,7 +242,6 @@ case class VirtioQueueReader(reassemblyBytes: Int) extends Component {
       }
     }
     val lastCompletion = Reg(Bool)  // Whether this completion is the last one for the current request.
-    io.rsp.setBlocked()
     // Receive the first fragment (header + one DW) of a DMA read completion.
     // Each request might generate multiple completions, so we might come back here a few times before returning to sendRequest.
     val recvCompletion: State = new State {
@@ -309,14 +329,17 @@ case class VirtioQueueReader(reassemblyBytes: Int) extends Component {
     val done = new State {
       whenIsActive {
         // Flush pending write
-        writeEnable := True
+        writeEnable := (writePendingMask =/= B(0))
 
-        reassemblyLen(entry.slot) := entry.pos
+        // Signal request completion
+        io.read_rsp.payload.tag := entry.tag
+        io.read_rsp.payload.pos := entry.pos
+        io.read_rsp.valid := True
 
         // Slight optimization: Already attempt to pop the next iovec from the queue without going through idle.
-        readQueue.io.pop.ready := True
-        when (readQueue.io.pop.fire) {
-          entry := readQueue.io.pop.payload
+        requests.io.pop.ready := True
+        when (requests.io.pop.fire) {
+          entry := requests.io.pop.payload
           goto(sendRequest)
         } otherwise {
           goto(idle)

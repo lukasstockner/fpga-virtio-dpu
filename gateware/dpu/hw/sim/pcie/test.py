@@ -408,5 +408,5 @@ async def test(dut):
     # Notify
     await notify.write(0, b'\x01\x00\x00\x00')
 
-    for _ in range(1000):
+    for _ in range(4000):
         await FallingEdge(dut.clk)

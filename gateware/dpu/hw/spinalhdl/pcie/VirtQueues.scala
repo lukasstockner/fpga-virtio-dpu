@@ -91,9 +91,11 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
   poller.io.queue_complete << io.queue_complete
 
   // FSM for performing DMA reads to load the data in readable iovecs.
-  val reader = VirtioQueueReader(reassemblyBytes)
-  reader.io.queue << poller.io.read_queue
+  val reader = VirtioQueueReader(poller.readTagType, reassemblyBytes)
+  reader.io.read_req << poller.io.read_req
+  reader.io.read_rsp >> poller.io.read_rsp
   reader.io.next_slot >> poller.io.next_read_slot
+  reader.io.free_cmds << poller.io.read_free_cmds
   reader.io.err <> io.readerErr
 
   // FSM for marking descriptors as used.
