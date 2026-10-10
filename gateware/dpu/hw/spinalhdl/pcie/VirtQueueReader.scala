@@ -8,7 +8,7 @@ import spinal.lib.fsm.StateMachine
 import spinal.lib.fsm.State
 import spinal.lib.fsm.EntryPoint
 
-case class IovecReadReq[T <: Data](tagType: HardType[T], reassemblyPosBits: BitCount) extends Bundle {
+case class IovecFetchReq[T <: Data](tagType: HardType[T], reassemblyPosBits: BitCount) extends Bundle {
   // Address to read from.
   val addr = UInt(64 bits)
   // Length of data to read.
@@ -21,21 +21,34 @@ case class IovecReadReq[T <: Data](tagType: HardType[T], reassemblyPosBits: BitC
   val slot = UInt(1 bits)
 }
 
-case class IovecReadRsp[T <: Data](tagType: HardType[T], reassemblyPosBits: BitCount) extends Bundle {
+case class IovecFetchRsp[T <: Data](tagType: HardType[T], reassemblyPosBits: BitCount) extends Bundle {
   // Tag of the corresponding request.
   val tag = tagType()
   // Length of data that is currently in the buffer.
   val pos = UInt(reassemblyPosBits)
 }
 
+case class BufferReadReq(reassemblyPosBits: BitCount) extends Bundle {
+  // Slot to ready from
+  val slot = UInt(1 bits)
+  // The first 128b chunk to read
+  val pos = UInt(reassemblyPosBits - (4 bits))
+  // The last 128b chunks to read (inclusive)
+  val end = UInt(reassemblyPosBits - (4 bits))
+}
+
 case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: Int) extends Component {
+  assert((reassemblyBytes & (reassemblyBytes - 1)) == 0)
   val reassemblyPosBits = BigInt(reassemblyBytes).bitLength bits
   val io = new Bundle {
     val req = master Stream (Fragment(TLP(TLP_RQ_User())))
     val rsp = slave Stream (Fragment(TLP(TLP_RC_User())))
 
-    val read_req = slave Stream (IovecReadReq(tagType, reassemblyPosBits))
-    val read_rsp = master Flow (IovecReadRsp(tagType, reassemblyPosBits))
+    val fetch_req = slave Stream (IovecFetchReq(tagType, reassemblyPosBits))
+    val fetch_rsp = master Flow (IovecFetchRsp(tagType, reassemblyPosBits))
+
+    val read_req = slave Stream (BufferReadReq(reassemblyPosBits))
+    val read_rsp = master Stream (Fragment(Bits(128 bits)))
 
     // Supplies slot IDs to the poller (marks in-use on transfer)
     val next_slot = master Stream(UInt(1 bits))
@@ -49,11 +62,11 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: I
   io.err := U(0)
   io.req.setIdle()
   io.rsp.setBlocked()
-  io.read_rsp.setIdle()
+  io.fetch_rsp.setIdle()
 
   // Queue for DMA iovec read requests.
-  val requests = StreamFifo(IovecReadReq(tagType, reassemblyPosBits), 4)
-  requests.io.push << io.read_req
+  val requests = StreamFifo(IovecFetchReq(tagType, reassemblyPosBits), 4)
+  requests.io.push << io.fetch_req
   requests.io.pop.setBlocked()
 
   // Holds incoming data from DMA reads of readable iovecs.
@@ -71,6 +84,23 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: I
 
   when (io.free_cmds.fire) {
     reassemblyFree(io.free_cmds.payload) := True
+  }
+
+  val reading = Reg(Bool) init False clearWhen(io.read_rsp.lastFire)
+  val readingReq = Reg(BufferReadReq(reassemblyPosBits))
+  io.read_req.ready := !reading
+  when (io.read_req.fire) {
+    readingReq := io.read_req.payload
+  }
+  val readingPos = readingReq.pos.resize(reassembly.addressWidth - readingReq.slot.getWidth)
+  io.read_rsp.payload.fragment := reassembly.readSync((readingReq.slot ## readingPos).asUInt, reading)
+  io.read_rsp.payload.last := readingReq.pos === readingReq.end
+  io.read_rsp.valid := reading
+  when (io.read_rsp.fire) {
+    readingReq.pos := readingReq.pos + U(1)
+    when (io.read_rsp.payload.last) {
+      reading := False
+    }
   }
 
   val fsm = new StateMachine {
@@ -332,9 +362,9 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: I
         writeEnable := (writePendingMask =/= B(0))
 
         // Signal request completion
-        io.read_rsp.payload.tag := entry.tag
-        io.read_rsp.payload.pos := entry.pos
-        io.read_rsp.valid := True
+        io.fetch_rsp.payload.tag := entry.tag
+        io.fetch_rsp.payload.pos := entry.pos
+        io.fetch_rsp.valid := True
 
         // Slight optimization: Already attempt to pop the next iovec from the queue without going through idle.
         requests.io.pop.ready := True

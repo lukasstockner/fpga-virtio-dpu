@@ -56,8 +56,8 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyBytes: Int, descPerM
     val queue_complete = slave Stream (UInt(queueBits))
 
     // Channel to issue iovec read commands and receive completion info
-    val read_req = master Stream (IovecReadReq(readTagType, reassemblyPosBits))
-    val read_rsp = slave Flow (IovecReadRsp(readTagType, reassemblyPosBits))
+    val fetch_req = master Stream (IovecFetchReq(readTagType, reassemblyPosBits))
+    val fetch_rsp = slave Flow (IovecFetchRsp(readTagType, reassemblyPosBits))
 
     // Channel that provides the next free read buffer slot
     val next_read_slot = slave Stream(UInt(1 bits))
@@ -67,13 +67,17 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyBytes: Int, descPerM
     // Channel to issue commands to mark a read slot as free
     val read_free_cmds = master Flow (UInt(1 bits))
 
+    // Channel to resolve queue numbers to read slots
+    val slot_lookup_req = in UInt(queueBits)
+    val slot_lookup_rsp = out UInt(1 bits)
+
     val err = out port UInt(8 bits)
   }
 
   io.err := U(0)
 
   io.queue_info.setIdle()
-  io.read_req.setIdle()
+  io.fetch_req.setIdle()
   io.next_read_slot.setBlocked()
   io.read_free_cmds.setIdle()
 
@@ -126,8 +130,11 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyBytes: Int, descPerM
   // Which write iovec slot we picked.
   val messageSlot = Reg(UInt(1 bits))
 
+  // Resolve queue numbers to read slots
+  io.slot_lookup_rsp := slots(io.slot_lookup_req)(readySlot(io.slot_lookup_req)).readSlot
+
   // Handle read request completions
-  when(io.read_rsp.fire) {
+  when(io.fetch_rsp.fire) {
     // Read completions are guaranteed to come *after* the request was issued.
     // However, they might arrive while another request is issued,
     // or while processing write iovecs, or after the message was
@@ -147,8 +154,8 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyBytes: Int, descPerM
     // Otherwise, the completion must be for the message currently being polled.
     // In that case, do the same for `newMessage`. This also handles the corner
     // case where the message is being written to `slots` in the same cycle.
-    val pos = io.read_rsp.payload.pos
-    val tag = io.read_rsp.payload.tag
+    val pos = io.fetch_rsp.payload.pos
+    val tag = io.fetch_rsp.payload.tag
     val slot = slots(tag.queue)(tag.slot)
     when (slot.ready) {
       // Message is ready, so write to slot.
@@ -378,18 +385,18 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyBytes: Int, descPerM
             goto(poll)
           } otherwise {
             // Descriptor holds readable iovec, so make sure we have a buffer for it and push to the read queue.
-            io.read_req.payload.addr := descriptor.addr
-            io.read_req.payload.length := descriptor.length
-            io.read_req.payload.tag.queue := pollQueue
-            io.read_req.payload.tag.slot := messageSlot
+            io.fetch_req.payload.addr := descriptor.addr
+            io.fetch_req.payload.length := descriptor.length
+            io.fetch_req.payload.tag.queue := pollQueue
+            io.fetch_req.payload.tag.slot := messageSlot
             when (message.hasReadSlot) {
               // We already have a read slot, so fill it.
-              io.read_req.payload.slot := message.readSlot
-              io.read_req.payload.pos := message.readLen
+              io.fetch_req.payload.slot := message.readSlot
+              io.fetch_req.payload.pos := message.readLen
 
               // Push into queue
-              io.read_req.valid := True
-              when (io.read_req.fire) {
+              io.fetch_req.valid := True
+              when (io.fetch_req.fire) {
                 // Advance read buffer position
                 newMessage.readLen := message.readLen + descriptor.length.resized
                 newMessage.readReady := False
@@ -414,10 +421,10 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyBytes: Int, descPerM
               blockedByReassembly(pollQueue) := False
 
               // Try to push into the queue in the first cycle.
-              io.read_req.valid := True
-              io.read_req.payload.slot := io.next_read_slot.payload
-              io.read_req.payload.pos := U(0)
-              when (io.read_req.fire) {
+              io.fetch_req.valid := True
+              io.fetch_req.payload.slot := io.next_read_slot.payload
+              io.fetch_req.payload.pos := U(0)
+              when (io.fetch_req.fire) {
                 newMessage.readLen := descriptor.length.resized
                 newMessage.readReady := False
 
