@@ -57,13 +57,39 @@ case class DemultiplexTLP() extends Component {
   io.c.payload := io.joined.payload
 }
 
-case class MessageReadReq(queueBits: BitCount, reassemblyPosBits: BitCount) extends Bundle {
-  // Which queue to read from
+case class MessageCompleteReq(queueBits: BitCount) extends Bundle {
+  // Which queue the completion belongs to.
   val queue = UInt(queueBits)
-  // The first 128b chunk to read
-  val pos = UInt(reassemblyPosBits - (4 bits))
-  // The last 128b chunks to read (inclusive)
-  val end = UInt(reassemblyPosBits - (4 bits))
+  // How many descriptors this message used.
+  val numDesc = UInt(16 bits)
+  // How much data we wrote for this message.
+  val length = UInt(32 bits)
+  // The buffer ID of the message.
+  val id = UInt(16 bits)
+  // Slot index for the VirtioQueuePoller
+  val pollerSlot = UInt(1 bits)
+  // Slot index for the VirtioQueueReader
+  val readSlot = UInt(1 bits)
+
+  def toCompleter() : CompleteReq = {
+    val req = CompleteReq(queueBits)
+    req.queue := this.queue
+    req.numDesc := this.numDesc
+    req.length := this.length
+    req.id := this.id
+    req
+  }
+
+  def toPoller() : PollSlotFreeReq = {
+    val req = PollSlotFreeReq(queueBits)
+    req.queue := this.queue
+    req.slot := this.pollerSlot
+    req
+  }
+
+  def toReader() : UInt = {
+    CombInit(this.readSlot)
+  }
 }
 
 case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPerMessage: Int) extends Component {
@@ -82,10 +108,15 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
 
     // Indication that a VQ has a message ready for processing
     val queue_ready = out Bits(numQueues bits)
-    val queue_complete = slave Stream (UInt(queueBits))
+    val queue_complete = slave Stream (MessageCompleteReq(queueBits))
 
-    val message_read_req = slave Stream (MessageReadReq(queueBits, reassemblyPosBits))
+    // Channel to read message data
+    val message_read_req = slave Stream (MessageReadReq(reassemblyPosBits))
     val message_read_rsp = master Stream (Fragment(Bits(128 bits)))
+
+    // Channel to resolve queue numbers to read slots
+    val info_req = in port UInt(queueBits)
+    val info_rsp = out port MessageInfo(reassemblyPosBits)
 
     val pollerErr = out port UInt(8 bits)
     val readerErr = out port UInt(8 bits)
@@ -95,34 +126,29 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
   queue_info_multiplexer.io.joined <> io.queue_info
 
   // FSM for polling queues, reading descriptors and filling read/write iovec buffers.
-  val poller = VirtioQueuePoller(queueBits, reassemblyBytes, descPerMessage)
+  val poller = VirtioQueuePoller(queueBits, reassemblyPosBits, descPerMessage)
   poller.io.err <> io.pollerErr
   poller.io.queue_info <> queue_info_multiplexer.io.a
   poller.io.queue_enable <> io.queue_enable
   poller.io.queue_kick << io.queue_kick
   poller.io.queue_ready <> io.queue_ready
-  poller.io.queue_complete << io.queue_complete
+  poller.io.free_cmds << io.queue_complete.toFlowFire.map(_.toPoller())
+  poller.io.info_req <> io.info_req
+  poller.io.info_rsp <> io.info_rsp
 
   // FSM for performing DMA reads to load the data in readable iovecs.
-  val reader = VirtioQueueReader(poller.readTagType, reassemblyBytes)
+  val reader = VirtioQueueReader(poller.readTagType, reassemblyBytes, reassemblyPosBits)
   reader.io.fetch_req << poller.io.fetch_req
   reader.io.fetch_rsp >> poller.io.fetch_rsp
   reader.io.next_slot >> poller.io.next_read_slot
-  reader.io.free_cmds << poller.io.read_free_cmds
+  reader.io.free_cmds << io.queue_complete.toFlowFire.map(_.toReader())
   reader.io.err <> io.readerErr
-
-  // Hook up message read channel
-  poller.io.slot_lookup_req := io.message_read_req.payload.queue
-  val message_read = BufferReadReq(reassemblyPosBits)
-  message_read.pos := io.message_read_req.payload.pos
-  message_read.end := io.message_read_req.payload.end
-  message_read.slot := poller.io.slot_lookup_rsp
-  io.message_read_req.translateWith(message_read) >> reader.io.read_req
-  io.message_read_rsp << reader.io.read_rsp
+  reader.io.read_req << io.message_read_req
+  reader.io.read_rsp >> io.message_read_rsp
 
   // FSM for marking descriptors as used.
   val completer = VirtioQueueCompleter(queueBits)
-  completer.io.cmds << poller.io.complete_cmds
+  completer.io.cmds << io.queue_complete.map(_.toCompleter())
   completer.io.queue_info <> queue_info_multiplexer.io.b
 
   // Multiplex poll and reader requests. Poll has priority, then completer, finally reader.

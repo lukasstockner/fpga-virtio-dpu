@@ -28,7 +28,7 @@ case class IovecFetchRsp[T <: Data](tagType: HardType[T], reassemblyPosBits: Bit
   val pos = UInt(reassemblyPosBits)
 }
 
-case class BufferReadReq(reassemblyPosBits: BitCount) extends Bundle {
+case class MessageReadReq(reassemblyPosBits: BitCount) extends Bundle {
   // Slot to ready from
   val slot = UInt(1 bits)
   // The first 128b chunk to read
@@ -37,9 +37,8 @@ case class BufferReadReq(reassemblyPosBits: BitCount) extends Bundle {
   val end = UInt(reassemblyPosBits - (4 bits))
 }
 
-case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: Int) extends Component {
+case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: Int, reassemblyPosBits: BitCount) extends Component {
   assert((reassemblyBytes & (reassemblyBytes - 1)) == 0)
-  val reassemblyPosBits = BigInt(reassemblyBytes).bitLength bits
   val io = new Bundle {
     val req = master Stream (Fragment(TLP(TLP_RQ_User())))
     val rsp = slave Stream (Fragment(TLP(TLP_RC_User())))
@@ -47,7 +46,7 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: I
     val fetch_req = slave Stream (IovecFetchReq(tagType, reassemblyPosBits))
     val fetch_rsp = master Flow (IovecFetchRsp(tagType, reassemblyPosBits))
 
-    val read_req = slave Stream (BufferReadReq(reassemblyPosBits))
+    val read_req = slave Stream (MessageReadReq(reassemblyPosBits))
     val read_rsp = master Stream (Fragment(Bits(128 bits)))
 
     // Supplies slot IDs to the poller (marks in-use on transfer)
@@ -87,7 +86,7 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: I
   }
 
   val reading = Reg(Bool) init False clearWhen(io.read_rsp.lastFire)
-  val readingReq = Reg(BufferReadReq(reassemblyPosBits))
+  val readingReq = Reg(MessageReadReq(reassemblyPosBits))
   io.read_req.ready := !reading
   when (io.read_req.fire) {
     readingReq := io.read_req.payload

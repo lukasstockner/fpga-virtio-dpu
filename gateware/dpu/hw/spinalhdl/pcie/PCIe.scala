@@ -280,8 +280,18 @@ case class PcieSystem(with_ila: Boolean, with_drp: Boolean, with_sniffer: Boolea
     queues.io.queue_kick << config.io.queue_kick
 
     // TODO: Replace this (auto-completes all messages) with an actual application
-    queues.io.queue_complete.payload := OHToUInt(OHMasking.first(queues.io.queue_ready))
-    queues.io.queue_complete.valid := queues.io.queue_ready.orR
+    val readyQueue = OHToUInt(OHMasking.first(queues.io.queue_ready))
+    val readyQueueValid = queues.io.queue_ready.orR
+    queues.io.info_req := readyQueue
+    val completeReq = MessageCompleteReq(queues.queueBits)
+    completeReq.queue := readyQueue
+    completeReq.numDesc := queues.io.info_rsp.numDesc
+    completeReq.length := queues.io.info_rsp.writeLen
+    completeReq.id := queues.io.info_rsp.id
+    completeReq.pollerSlot := queues.io.info_rsp.pollerSlot
+    completeReq.readSlot := queues.io.info_rsp.readSlot
+    queues.io.queue_complete.payload := completeReq
+    queues.io.queue_complete.valid := readyQueueValid
   })
 
   // Connect status

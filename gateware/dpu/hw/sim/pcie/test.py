@@ -368,6 +368,12 @@ async def test(dut):
     data = MemoryRegion(0x80000000)
     rc.mem_address_space.register_region(data, 0x180000000, 0x80000000)
 
+    async def checkCompletion(mem, pos, len, id, flags):
+        desc = await mem.read(pos, 16)
+        print(desc.hex())
+        return desc[8:12] == len and desc[12:14] == id and desc[14:16] == flags
+    zeroLen = b'\00\00\00\00'
+
     # Fill the receiveq
     await m_desc[0].write(0x00, 0x1beef0000.to_bytes(8, 'little') + (16384).to_bytes(4, 'little') + b'\x00\x00' + b'\x82\x00')#A
     await m_desc[0].write(0x10, 0x1dead0000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x11\x11' + b'\x83\x00')#B
@@ -379,34 +385,106 @@ async def test(dut):
     await m_desc[0].write(0x70, 0x1deaf4000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x77\x77' + b'\x83\x00')#C
     await m_desc[0].write(0x80, 0x1deaf5000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x88\x88' + b'\x83\x00')#C
     await m_desc[0].write(0x90, 0x1deaf6000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x99\x99' + b'\x83\x00')#C
-    await m_desc[0].write(0xa0, 0x1deaf7000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xaa\xaa' + b'\x83\x00')#C
-    await m_desc[0].write(0xb0, 0x1deaf8000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xbb\xbb' + b'\x83\x00')#C
-    await m_desc[0].write(0xc0, 0x1deaf9000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xcc\xcc' + b'\x83\x00')#C
-    await m_desc[0].write(0xd0, 0x1deafa000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xdd\xdd' + b'\x83\x00')#C
-    await m_desc[0].write(0xe0, 0x1deafb000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xee\xee' + b'\x83\x00')#C
-    await m_desc[0].write(0xf0, 0x1deafc000.to_bytes(8, 'little') +  (1536).to_bytes(4, 'little') + b'\xff\xff' + b'\x82\x00')#C
-    # Notify
-    await notify.write(0, b'\x00\x00\x00\x00')
+    await m_desc[0].write(0xa0, 0x1deaf7000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xaa\xaa' + b'\x82\x00')#C
+    await m_desc[0].write(0xb0, 0xdecaf0000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xbb\xbb' + b'\x83\x00')#D
+    await m_desc[0].write(0xc0, 0xdecaf1000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xcc\xcc' + b'\x83\x00')#D
+    await m_desc[0].write(0xd0, 0xdecaf2000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xdd\xdd' + b'\x83\x00')#D
+    await m_desc[0].write(0xe0, 0xdecaf3000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xee\xee' + b'\x83\x00')#D
+    await m_desc[0].write(0xf0, 0xdecaf4000.to_bytes(8, 'little') +  (1536).to_bytes(4, 'little') + b'\xff\xff' + b'\x82\x00')#D
 
     # Fill the transmitq
     await m_desc[1].write(0x00, 0x1cafe0000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x00\x00' + b'\x81\x00')#A
-    await m_desc[1].write(0x10, 0x1cafe1000.to_bytes(8, 'little') +  (1536).to_bytes(4, 'little') + b'\x00\x00' + b'\x80\x00')#A
-    # Mixed buffers don't occur in NIC, but test anyways
-    await m_desc[1].write(0x20, 0x1affe0000.to_bytes(8, 'little') + (16).to_bytes(4, 'little') + b'\x00\x00' + b'\x81\x00')#B
-    await m_desc[1].write(0x30, 0x1affe0010.to_bytes(8, 'little') + (4080).to_bytes(4, 'little') + b'\x00\x00' + b'\x83\x00')#B
-    await m_desc[1].write(0x40, 0x1affe1000.to_bytes(8, 'little') + (4096).to_bytes(4, 'little') + b'\x00\x00' + b'\x82\x00')#B
-    await m_desc[1].write(0x50, 0x1caff0000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x00\x00' + b'\x81\x00')#C
-    await m_desc[1].write(0x60, 0x1caff1000.to_bytes(8, 'little') +  (1536).to_bytes(4, 'little') + b'\x00\x00' + b'\x80\x00')#C
-    await m_desc[1].write(0x70, 0x1caca0000.to_bytes(8, 'little') + (16384).to_bytes(4, 'little') + b'\x00\x00' + b'\x80\x00')#D
-    await m_desc[1].write(0x80, 0x1aafe0000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x00\x00' + b'\x81\x00')#E
-    await m_desc[1].write(0x90, 0x1aafe1000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x00\x00' + b'\x81\x00')#E
-    await m_desc[1].write(0xa0, 0x1aafe2000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x00\x00' + b'\x81\x00')#E
-    await m_desc[1].write(0xb0, 0x1aafe3000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x00\x00' + b'\x81\x00')#E
-    await m_desc[1].write(0xc0, 0x1aafe4000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x00\x00' + b'\x81\x00')#E
-    await m_desc[1].write(0xd0, 0x1aafe5000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x00\x00' + b'\x81\x00')#E
-    await m_desc[1].write(0xe0, 0x1aafe6000.to_bytes(8, 'little') +  (1337).to_bytes(4, 'little') + b'\x00\x00' + b'\x80\x00')#E
-    # Notify
-    await notify.write(0, b'\x01\x00\x00\x00')
+    await m_desc[1].write(0x10, 0x1cafe1000.to_bytes(8, 'little') +  (1536).to_bytes(4, 'little') + b'\x11\x11' + b'\x80\x00')#A
+    await m_desc[1].write(0x20, 0x1affe0000.to_bytes(8, 'little') +    (16).to_bytes(4, 'little') + b'\x22\x22' + b'\x81\x00')#B
+    await m_desc[1].write(0x30, 0x1affe0010.to_bytes(8, 'little') +  (4080).to_bytes(4, 'little') + b'\x33\x33' + b'\x83\x00')#B
+    await m_desc[1].write(0x40, 0x1affe1000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x44\x44' + b'\x82\x00')#B
+    await m_desc[1].write(0x50, 0x1caff0000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x55\x55' + b'\x81\x00')#C
+    await m_desc[1].write(0x60, 0x1caff1000.to_bytes(8, 'little') +  (1536).to_bytes(4, 'little') + b'\x66\x66' + b'\x80\x00')#C
+    await m_desc[1].write(0x70, 0x1caca0000.to_bytes(8, 'little') + (16384).to_bytes(4, 'little') + b'\x77\x77' + b'\x80\x00')#D
+    await m_desc[1].write(0x80, 0x1aafe0000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x88\x88' + b'\x81\x00')#E
+    await m_desc[1].write(0x90, 0x1aafe1000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x99\x99' + b'\x81\x00')#E
+    await m_desc[1].write(0xa0, 0x1aafe2000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xaa\xaa' + b'\x81\x00')#E
+    await m_desc[1].write(0xb0, 0x1aafe3000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xbb\xbb' + b'\x81\x00')#E
+    await m_desc[1].write(0xc0, 0x1aafe4000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xcc\xcc' + b'\x81\x00')#E
+    await m_desc[1].write(0xd0, 0x1aafe5000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xdd\xdd' + b'\x81\x00')#E
+    await m_desc[1].write(0xe0, 0x1aafe6000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xee\xee' + b'\x81\x00')#E
+    await m_desc[1].write(0xf0, 0x1aafe7000.to_bytes(8, 'little') +  (1337).to_bytes(4, 'little') + b'\xff\xff' + b'\x80\x00')#E
 
+    # Notify
+    await notify.write(0, b'\x00\x00\x00\x00')
+    await notify.write(0, b'\x01\x00\x00\x00')
     for _ in range(4000):
         await FallingEdge(dut.clk)
+
+    # Assert that messages were completed
+    assert await checkCompletion(m_desc[0], 0x00, (16384).to_bytes(4, 'little'), b'\x00\x00', b'\x82\x80')
+    assert await checkCompletion(m_desc[0], 0x10,  (5632).to_bytes(4, 'little'), b'\x11\x11', b'\x82\x80')
+    assert await checkCompletion(m_desc[0], 0x30, (32768).to_bytes(4, 'little'), b'\x33\x33', b'\x82\x80')
+    assert await checkCompletion(m_desc[0], 0xb0, (17920).to_bytes(4, 'little'), b'\xbb\xbb', b'\x82\x80')
+
+    assert await checkCompletion(m_desc[1], 0x00,     (0).to_bytes(4, 'little'), b'\x00\x00', b'\x80\x80')
+    assert await checkCompletion(m_desc[1], 0x20,  (8176).to_bytes(4, 'little'), b'\x22\x22', b'\x82\x80')
+    assert await checkCompletion(m_desc[1], 0x50,     (0).to_bytes(4, 'little'), b'\x55\x55', b'\x80\x80')
+    assert await checkCompletion(m_desc[1], 0x70,     (0).to_bytes(4, 'little'), b'\x77\x77', b'\x80\x80')
+    assert await checkCompletion(m_desc[1], 0x80,     (0).to_bytes(4, 'little'), b'\x88\x88', b'\x80\x80')
+
+    # Notify again, should not do anything (no new messages)
+    await notify.write(0, b'\x00\x00\x00\x00')
+    await notify.write(0, b'\x01\x00\x00\x00')
+    for _ in range(500):
+        await FallingEdge(dut.clk)
+
+
+    # Fill the receiveq
+    await m_desc[0].write(0x00, 0x1beef0000.to_bytes(8, 'little') + (16384).to_bytes(4, 'little') + b'\x00\x00' + b'\x02\x80')#A
+    await m_desc[0].write(0x10, 0x1dead0000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x11\x11' + b'\x03\x80')#B
+    await m_desc[0].write(0x20, 0x1dead1000.to_bytes(8, 'little') +  (1536).to_bytes(4, 'little') + b'\x22\x22' + b'\x02\x80')#B
+    await m_desc[0].write(0x30, 0x1deaf0000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x33\x33' + b'\x03\x80')#C
+    await m_desc[0].write(0x40, 0x1deaf1000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x44\x44' + b'\x03\x80')#C
+    await m_desc[0].write(0x50, 0x1deaf2000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x55\x55' + b'\x03\x80')#C
+    await m_desc[0].write(0x60, 0x1deaf3000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x66\x66' + b'\x03\x80')#C
+    await m_desc[0].write(0x70, 0x1deaf4000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x77\x77' + b'\x03\x80')#C
+    await m_desc[0].write(0x80, 0x1deaf5000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x88\x88' + b'\x03\x80')#C
+    await m_desc[0].write(0x90, 0x1deaf6000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x99\x99' + b'\x03\x80')#C
+    await m_desc[0].write(0xa0, 0x1deaf7000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xaa\xaa' + b'\x02\x80')#C
+    await m_desc[0].write(0xb0, 0xdecaf0000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xbb\xbb' + b'\x03\x80')#D
+    await m_desc[0].write(0xc0, 0xdecaf1000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xcc\xcc' + b'\x03\x80')#D
+    await m_desc[0].write(0xd0, 0xdecaf2000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xdd\xdd' + b'\x03\x80')#D
+    await m_desc[0].write(0xe0, 0xdecaf3000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xee\xee' + b'\x03\x80')#D
+    await m_desc[0].write(0xf0, 0xdecaf4000.to_bytes(8, 'little') +  (1536).to_bytes(4, 'little') + b'\xff\xff' + b'\x02\x80')#D
+
+    # Fill the transmitq
+    await m_desc[1].write(0x00, 0x1cafe0000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x00\x00' + b'\x01\x80')#A
+    await m_desc[1].write(0x10, 0x1cafe1000.to_bytes(8, 'little') +  (1536).to_bytes(4, 'little') + b'\x11\x11' + b'\x00\x80')#A
+    await m_desc[1].write(0x20, 0x1affe0000.to_bytes(8, 'little') +    (16).to_bytes(4, 'little') + b'\x22\x22' + b'\x01\x80')#B
+    await m_desc[1].write(0x30, 0x1affe0010.to_bytes(8, 'little') +  (4080).to_bytes(4, 'little') + b'\x33\x33' + b'\x03\x80')#B
+    await m_desc[1].write(0x40, 0x1affe1000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x44\x44' + b'\x02\x80')#B
+    await m_desc[1].write(0x50, 0x1caff0000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x55\x55' + b'\x01\x80')#C
+    await m_desc[1].write(0x60, 0x1caff1000.to_bytes(8, 'little') +  (1536).to_bytes(4, 'little') + b'\x66\x66' + b'\x00\x80')#C
+    await m_desc[1].write(0x70, 0x1caca0000.to_bytes(8, 'little') + (16384).to_bytes(4, 'little') + b'\x77\x77' + b'\x00\x80')#D
+    await m_desc[1].write(0x80, 0x1aafe0000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x88\x88' + b'\x01\x80')#E
+    await m_desc[1].write(0x90, 0x1aafe1000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\x99\x99' + b'\x01\x80')#E
+    await m_desc[1].write(0xa0, 0x1aafe2000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xaa\xaa' + b'\x01\x80')#E
+    await m_desc[1].write(0xb0, 0x1aafe3000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xbb\xbb' + b'\x01\x80')#E
+    await m_desc[1].write(0xc0, 0x1aafe4000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xcc\xcc' + b'\x01\x80')#E
+    await m_desc[1].write(0xd0, 0x1aafe5000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xdd\xdd' + b'\x01\x80')#E
+    await m_desc[1].write(0xe0, 0x1aafe6000.to_bytes(8, 'little') +  (4096).to_bytes(4, 'little') + b'\xee\xee' + b'\x01\x80')#E
+    await m_desc[1].write(0xf0, 0x1aafe7000.to_bytes(8, 'little') +  (1337).to_bytes(4, 'little') + b'\xff\xff' + b'\x00\x80')#E
+
+    # Notify
+    await notify.write(0, b'\x00\x00\x00\x00')
+    await notify.write(0, b'\x01\x00\x00\x00')
+    for _ in range(4000):
+        await FallingEdge(dut.clk)
+
+    # Assert that messages were completed
+    assert await checkCompletion(m_desc[0], 0x00, (16384).to_bytes(4, 'little'), b'\x00\x00', b'\x02\x00')
+    assert await checkCompletion(m_desc[0], 0x10,  (5632).to_bytes(4, 'little'), b'\x11\x11', b'\x02\x00')
+    assert await checkCompletion(m_desc[0], 0x30, (32768).to_bytes(4, 'little'), b'\x33\x33', b'\x02\x00')
+    assert await checkCompletion(m_desc[0], 0xb0, (17920).to_bytes(4, 'little'), b'\xbb\xbb', b'\x02\x00')
+
+    assert await checkCompletion(m_desc[1], 0x00,     (0).to_bytes(4, 'little'), b'\x00\x00', b'\x00\x00')
+    assert await checkCompletion(m_desc[1], 0x20,  (8176).to_bytes(4, 'little'), b'\x22\x22', b'\x02\x00')
+    assert await checkCompletion(m_desc[1], 0x50,     (0).to_bytes(4, 'little'), b'\x55\x55', b'\x00\x00')
+    assert await checkCompletion(m_desc[1], 0x70,     (0).to_bytes(4, 'little'), b'\x77\x77', b'\x00\x00')
+    assert await checkCompletion(m_desc[1], 0x80,     (0).to_bytes(4, 'little'), b'\x88\x88', b'\x00\x00')

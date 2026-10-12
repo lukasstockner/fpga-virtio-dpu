@@ -30,7 +30,8 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
     val queue_info = master(QueueQueryChannel(queueBits, VirtioQueueInfo()))
   }
 
-  val wrapCounter = Reg(Bits(numQueues bits)) initZero
+  val wrapCounter = Reg(Bits(numQueues bits))
+  wrapCounter.init(wrapCounter.getAllTrue)
 
   // Tracks which descriptor position we will mark as used next within each queue.
   val queuePtrs = Mem(UInt(16 bits), numQueues)
@@ -54,7 +55,7 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
     val idle = new State with EntryPoint {
       whenIsActive {
         cmds.io.pop.ready := True
-        when (cmds.io.pop.fire) {
+        when(cmds.io.pop.fire) {
           entry := cmds.io.pop.payload
           io.queue_info.queue := cmds.io.pop.payload.queue
           io.queue_info.valid := True
@@ -98,7 +99,7 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
         io.req.payload.fragment.user.first_be := B"4'b1111"
         io.req.payload.fragment.user.last_be := B"4'b1111"
 
-        when (io.req.fire) {
+        when(io.req.fire) {
           goto(sendData)
         }
       }
@@ -109,6 +110,14 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
         val desc = PackedDescriptor()
         desc.addr := U(0)
         desc.length := entry.length
+        // TODO: Completions should send a read request before writing the new data
+        // to enforce ordering w.r.t. previous data writes. That could be a zero-
+        // length read, but if we do it anyways, we might as well read the ID back?
+        // That way, we wouldn't need to save it, but a) the barrier is only needed
+        // if we actually wrote any data and b) doing so would only work for in-order
+        // processing (otherwise we'd need to remember the address of the original
+        // descriptor, which is longer than the ID).
+        // In any case, the barrier is a TODO.
         desc.id := entry.id
         desc.flag_next := False
         desc.flag_write := entry.length =/= U(0)
@@ -126,14 +135,18 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
         io.req.payload.fragment.user.first_be := B"4'b1111"
         io.req.payload.fragment.user.last_be := B"4'b1111"
 
-        when (io.req.fire) {
+        when(io.req.fire) {
           val nextPtr = queuePtr +^ entry.numDesc
           val nextPtrWrap = CombInit(nextPtr)
-          when (nextPtr >= queueSize) {
+          when(nextPtr >= queueSize) {
             nextPtrWrap := nextPtr - queueSize
             wrapCounter(entry.queue) := ~wrapCounter(entry.queue)
           }
-          queuePtrs.write(entry.queue, nextPtrWrap.resize(16 bits), ConditionalContext.isTrue())
+          queuePtrs.write(
+            entry.queue,
+            nextPtrWrap.resize(16 bits),
+            ConditionalContext.isTrue()
+          )
           goto(idle)
         }
       }
