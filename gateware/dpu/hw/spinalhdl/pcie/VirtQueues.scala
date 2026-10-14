@@ -68,6 +68,8 @@ case class MessageCompleteReq(queueBits: BitCount) extends Bundle {
   val id = UInt(16 bits)
   // Slot index for the VirtioQueuePoller
   val pollerSlot = UInt(1 bits)
+  // Whether this message has a read slot
+  val hasReadSlot = Bool()
   // Slot index for the VirtioQueueReader
   val readSlot = UInt(1 bits)
 
@@ -145,7 +147,7 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
   reader.io.fetch_req << poller.io.fetch_req
   reader.io.fetch_rsp >> poller.io.fetch_rsp
   reader.io.next_slot >> poller.io.next_read_slot
-  reader.io.free_cmds << io.queue_complete.toFlowFire.map(_.toReader())
+  reader.io.free_cmds << io.queue_complete.toFlowFire.takeWhen(io.queue_complete.payload.hasReadSlot).map(_.toReader())
   reader.io.err <> io.readerErr
   reader.io.read_req << io.message_read_req
   reader.io.read_rsp >> io.message_read_rsp
