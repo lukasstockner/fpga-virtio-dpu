@@ -273,6 +273,8 @@ case class PcieSystem(with_ila: Boolean, with_drp: Boolean, with_sniffer: Boolea
     val queues = VirtioQueueHandler(1 bits, 16384, 8)
     queues.io.req >> rqBus
     queues.io.rsp << rcBus
+    queues.io.msix_req << config.io.req
+    queues.io.msix_trigger >> config.io.msix_trigger
 
     queues.io.queue_info <> config.io.queue_info
     queues.io.queue_enable := config.io.queue_enable

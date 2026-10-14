@@ -27,6 +27,8 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
 
     val cmds = slave Stream (CompleteReq(queueBits))
 
+    val msix_trigger = master Flow(UInt(2 bits))
+
     val queue_info = master(QueueQueryChannel(queueBits, VirtioQueueInfo()))
   }
 
@@ -40,6 +42,7 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
   io.req.setIdle()
   io.rsp.setBlocked()
   io.queue_info.setIdle()
+  io.msix_trigger.setIdle()
 
   // Queue for completion requests.
   val cmds = StreamFifo(CompleteReq(queueBits), 4)
@@ -50,6 +53,7 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
     val entry = Reg(cmds.io.pop.payloadType)
     val queuePtr = queuePtrs.readSync(entry.queue) // TODO: No delay issue?
     val queueSize = Reg(UInt(16 bits))
+    val queueMsixVector = Reg(UInt(16 bits))
 
     // Entry point state: Wait for an iovec in the queue.
     val idle = new State with EntryPoint {
@@ -73,6 +77,7 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
         io.queue_info.valid := True
 
         queueSize := io.queue_info.data.size
+        queueMsixVector := io.queue_info.data.msix_vector
 
         val desc = PcieRQDescriptor()
         desc.addressType := B"2'b00"
@@ -89,7 +94,13 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
         desc.tc := B(0)
         desc.attrs.noSnoop := False
         desc.attrs.idBasedOrdering := False
-        desc.attrs.relaxedOrdering := False // TODO: Probably would introduce risk of reordering completion write before data write?
+        // PCIe maintains ordering between writes unless RO is set on the *later* write.
+        // Here, we must ensure the ordering of "data writes, THEN descriptor write, THEN interrupt".
+        // Therefore, the data writes may have RO set (as virtio considers the iovec to be device-owned until
+        // it's marked as complete, so the host must not assume any ordering of writes to it), but
+        // the descriptor and MSI-X write must NOT have RO set so they're guaranteed to land second-to-last
+        // and last, respectively.
+        desc.attrs.relaxedOrdering := False
         desc.forceECRC := False
 
         io.req.valid := io.queue_info.ready
@@ -110,14 +121,6 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
         val desc = PackedDescriptor()
         desc.addr := U(0)
         desc.length := entry.length
-        // TODO: Completions should send a read request before writing the new data
-        // to enforce ordering w.r.t. previous data writes. That could be a zero-
-        // length read, but if we do it anyways, we might as well read the ID back?
-        // That way, we wouldn't need to save it, but a) the barrier is only needed
-        // if we actually wrote any data and b) doing so would only work for in-order
-        // processing (otherwise we'd need to remember the address of the original
-        // descriptor, which is longer than the ID).
-        // In any case, the barrier is a TODO.
         desc.id := entry.id
         desc.flag_next := False
         desc.flag_write := entry.length =/= U(0)
@@ -147,7 +150,14 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
             nextPtrWrap.resize(16 bits),
             ConditionalContext.isTrue()
           )
-          goto(idle)
+          when (queueMsixVector === U"16'xffff") {
+            goto(idle)
+          } otherwise {
+            // TODO: Check if device has suppressed notifications (not mandatory, would require a DMA read)
+            io.msix_trigger.payload := queueMsixVector.resized
+            io.msix_trigger.valid := True
+            goto(idle)
+          }
         }
       }
     }

@@ -103,6 +103,10 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
     val req = master Stream (Fragment(TLP(TLP_RQ_User())))
     val rsp = slave Stream (Fragment(TLP(TLP_RC_User())))
 
+    // RQs issued by the MSI-X block.
+    val msix_req = slave Stream (Fragment(TLP(TLP_RQ_User())))
+    val msix_trigger = master Flow(UInt(2 bits))
+
     // Signal to process the VQ with the given ID
     val queue_kick = slave Flow(UInt(queueBits))
 
@@ -150,9 +154,10 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
   val completer = VirtioQueueCompleter(queueBits)
   completer.io.cmds << io.queue_complete.map(_.toCompleter())
   completer.io.queue_info <> queue_info_multiplexer.io.b
+  completer.io.msix_trigger >> io.msix_trigger
 
-  // Multiplex poll and reader requests. Poll has priority, then completer, finally reader.
-  StreamArbiterFactory.lowerFirst.noLock.onArgs(poller.io.req, completer.io.req, reader.io.req) >> io.req
+  // Multiplex RQ TLPs in priority order.
+  StreamArbiterFactory.lowerFirst.fragmentLock.onArgs(io.msix_req, poller.io.req, completer.io.req, reader.io.req) >> io.req
 
   // Demultiplex responses by tag.
   val demux = DemultiplexTLP()

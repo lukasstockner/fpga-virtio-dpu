@@ -6,6 +6,9 @@ import spinal.core._
 import spinal.lib._
 import spinal.lib.bus.wishbone._
 import spinal.lib.bus.misc.MaskMapping
+import spinal.lib.fsm.StateMachine
+import spinal.lib.fsm.State
+import spinal.lib.fsm.EntryPoint
 
 case class QueueQueryChannel[T <: Data](queueBits: BitCount, dataType: HardType[T]) extends Bundle with IMasterSlave {
   val queue = UInt(queueBits)
@@ -302,61 +305,153 @@ case class VirtioConfigDeviceNet() extends Component {
   }
 }
 
-case class VirtioMsiXVec() extends Component {
+case class MsiXVector() extends Bundle {
+  val addr = UInt(64 bits)
+  val data = UInt(32 bits)
+}
+
+case class VirtioMsiX() extends Component {
   val io = new Bundle {
     // 16B per vector, 4 vectors -> 64B -> 16DW -> 4 bit address
-    val bus = slave(new Wishbone(WishboneConfig(4, 32, selWidth = 4)))
+    val bus_vec = slave(new Wishbone(WishboneConfig(4, 32, selWidth = 4)))
+
+    // 1 bit per vector, 16 vectors -> 2B -> 1DW -> no address needed
+    val bus_pba = slave(new Wishbone(WishboneConfig(0, 32, selWidth = 4)))
+
+    val trigger = slave Flow(UInt(2 bits))
+
+    val req = master Stream (Fragment(TLP(TLP_RQ_User())))
   }
 
   val addr = Vec.fill(4)(Reg(UInt(64 bits)) init U(0))
   val data = Vec.fill(4)(Reg(Bits(32 bits)) init B(0))
-  val mask = Vec.fill(4)(Reg(Bool()) init False)
+  val mask = Vec.fill(4)(Reg(Bool()) init True)
+  val pba = Vec.fill(4)(Reg(Bool()) init False)
 
-  val isActive = io.bus.CYC & io.bus.STB
-  val isWrite = io.bus.WE & io.bus.SEL.orR
-  val field = io.bus.ADR(1 downto 0)
-  val vector = io.bus.ADR(3 downto 2)
-  io.bus.DAT_MISO := B(0)
-  io.bus.ACK := False
+  val isActive = io.bus_vec.CYC & io.bus_vec.STB
+  val isWrite = io.bus_vec.WE & io.bus_vec.SEL.orR
+  val field = io.bus_vec.ADR(1 downto 0)
+  val vector = io.bus_vec.ADR(3 downto 2)
+  io.bus_vec.DAT_MISO := B(0)
+  io.bus_vec.ACK := False
   when (isActive) {
-    io.bus.ACK := True
+    io.bus_vec.ACK := True
     switch (field) {
       is(U(0)) {
-        io.bus.DAT_MISO := addr(vector)(31 downto 0).asBits
-        when (isWrite) { addr(vector)(31 downto 0) := io.bus.DAT_MOSI.asUInt }
+        io.bus_vec.DAT_MISO := addr(vector)(31 downto 0).asBits
+        when (isWrite) { addr(vector)(31 downto 0) := io.bus_vec.DAT_MOSI.asUInt }
       }
       is(U(1)) {
-        io.bus.DAT_MISO := addr(vector)(63 downto 32).asBits
-        when (isWrite) { addr(vector)(63 downto 32) := io.bus.DAT_MOSI.asUInt }
+        io.bus_vec.DAT_MISO := addr(vector)(63 downto 32).asBits
+        when (isWrite) { addr(vector)(63 downto 32) := io.bus_vec.DAT_MOSI.asUInt }
       }
       is(U(2)) {
-        io.bus.DAT_MISO := data(vector)
-        when (isWrite) { data(vector) := io.bus.DAT_MOSI }
+        io.bus_vec.DAT_MISO := data(vector)
+        when (isWrite) { data(vector) := io.bus_vec.DAT_MOSI }
       }
       is(U(3)) {
-        io.bus.DAT_MISO := B"31'b0" ## mask(vector)
-        when (isWrite) { mask(vector) := io.bus.DAT_MOSI(0) }
+        io.bus_vec.DAT_MISO := B"31'b0" ## mask(vector)
+        when (isWrite) { mask(vector) := io.bus_vec.DAT_MOSI(0) }
       }
     }
   }
-}
 
-case class VirtioMsiXPba() extends Component {
-  val io = new Bundle {
-    // 1 bit per vector, 16 vectors -> 2B -> 1DW -> no address needed
-    val bus = slave(new Wishbone(WishboneConfig(0, 32, selWidth = 4)))
+  io.bus_pba.DAT_MISO := pba.asBits
+  io.bus_pba.ACK := False
+
+  when (io.bus_pba.CYC & io.bus_pba.STB) {
+    when (io.bus_pba.SEL(0)) {
+      pba.assignFromBits(io.bus_pba.DAT_MOSI.resized)
+    }
+    io.bus_pba.ACK := True
   }
 
-  val pba = Reg(Bits(4 bits)) init B(0)
+  // Interrupts may be deferred while the vector is masked, and must be send once the vector is unmasked.
+  // Therefore, whenever we have pending & ~mask, we want to send an interrupt.
+  // This is also a convenient way to handle incoming interrupt triggers while we're busy sending another -
+  // just set PBA, so we'll do it later.
+  val deferred = pba.asBits & ~mask.asBits
 
-  io.bus.DAT_MISO := pba.resized
-  io.bus.ACK := False
+  val fsm: StateMachine = new StateMachine {
+    val vector = Reg(UInt(2 bits))
 
-  when (io.bus.CYC & io.bus.STB) {
-    when (io.bus.SEL(0)) {
-      pba := io.bus.DAT_MOSI.resized
+    // Entry point state: Wait for a trigger (direct or deferred).
+    val idle = new State with EntryPoint {
+      whenIsActive {
+        when (io.trigger.fire) {
+          val selected = io.trigger.payload
+          // Check if that vector is masked - if yes, mark it as pending instead.
+          when (mask(selected)) {
+            pba(selected) := True
+          } otherwise {
+            vector := selected
+            // Clear pending just in case this vector also happens to be pending right now.
+            pba(selected) := False
+            goto(sendHeader)
+          }
+        } elsewhen (deferred.orR) {
+          // Can't be masked here, so always send.
+          val selected = OHToUInt(OHMasking.first(deferred))
+          vector := selected
+          pba(selected) := False
+          goto(sendHeader)
+        }
+      }
     }
-    io.bus.ACK := True
+    // Send the first fragment of the MSI-X write (contains the header).
+    val sendHeader = new State {
+      whenIsActive {
+        val desc = PcieRQDescriptor()
+        desc.addressType := B"2'b00"
+        desc.addressDW := addr(vector)
+        desc.dwordCount := U(1)
+        desc.reqType := B"4'b0001"
+        desc.poisoned := False
+        desc.requesterFunc := U(0)
+        desc.requesterBus := U(0)
+        desc.requesterIdEnable := False
+        desc.tag := U(4)
+        desc.completerFunc := U(0)
+        desc.completerBus := U(0)
+        desc.tc := B(0)
+        desc.attrs.noSnoop := False
+        desc.attrs.idBasedOrdering := False
+        // Interrupts must obey ordering, otherwise they might overtake data writes before them.
+        desc.attrs.relaxedOrdering := False
+        desc.forceECRC := False
+
+        io.req.valid := True
+        io.req.payload.last := False
+        io.req.payload.fragment.data := desc.asBits
+        io.req.payload.fragment.keep_dw := B"4'b1111"
+        io.req.payload.fragment.user.first_be := B"4'b1111"
+        io.req.payload.fragment.user.last_be := B"4'b0000"
+
+        when(io.req.fire) {
+          goto(sendData)
+        }
+      }
+    }
+    // Send the second fragment of the MSI-X write (contains the data).
+    val sendData: State = new State {
+      whenIsActive {
+        io.req.valid := True
+        io.req.payload.last := True
+        io.req.payload.fragment.data := B"96'b0" ## data(vector)
+        io.req.payload.fragment.keep_dw := B"4'b0001"
+        io.req.payload.fragment.user.first_be := B"4'b1111"
+        io.req.payload.fragment.user.last_be := B"4'b0000"
+
+        when(io.req.fire) {
+          goto(idle)
+        }
+      }
+    }
+
+    // Make sure we handle triggers even while sending another interrupt.
+    when (io.trigger.fire && !fsm.isActive(idle)) {
+      pba(io.trigger.payload) := True
+    }
   }
 }
 
@@ -368,6 +463,10 @@ case class VirtioConfig(queueBits: BitCount, numQueues: Int) extends Component {
     val queue_enable = out Bits(numQueues bits)
 
     val queue_kick = master Flow(UInt(queueBits))
+
+    val req = master Stream (Fragment(TLP(TLP_RQ_User())))
+
+    val msix_trigger = slave Flow(UInt(2 bits))
   }
 
   def adapt(bus: Wishbone): Wishbone = {
@@ -388,13 +487,15 @@ case class VirtioConfig(queueBits: BitCount, numQueues: Int) extends Component {
   val notify_ = VirtioConfigNotify(queueBits)
   val isr = VirtioConfigISR()
   val device = VirtioConfigDeviceNet()
-  val msiXVec = VirtioMsiXVec()
-  val msiXPba = VirtioMsiXPba()
+  val msiX = VirtioMsiX()
 
   io.queue_info <> common.io.queue_info
   io.queue_enable := common.io.queue_enable
 
   io.queue_kick << notify_.io.queue_kick
+
+  io.req << msiX.io.req
+  io.msix_trigger >> msiX.io.trigger
 
   val decoder = WishboneDecoder(
     io.bus,
@@ -403,8 +504,8 @@ case class VirtioConfig(queueBits: BitCount, numQueues: Int) extends Component {
       (adapt(notify_.io.bus), new MaskMapping(0x00100, 0x00f00)),
       (adapt(isr.io.bus), new MaskMapping(0x00200, 0x00f00)),
       (adapt(device.io.bus), new MaskMapping(0x00300, 0x00f00)),
-      (adapt(msiXVec.io.bus), new MaskMapping(0x00400, 0x00f00)),
-      (adapt(msiXPba.io.bus), new MaskMapping(0x00500, 0x00f00))
+      (adapt(msiX.io.bus_vec), new MaskMapping(0x00400, 0x00f00)),
+      (adapt(msiX.io.bus_pba), new MaskMapping(0x00500, 0x00f00))
     )
   )
 }
