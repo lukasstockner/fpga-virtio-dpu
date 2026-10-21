@@ -1,4 +1,4 @@
-package loopback
+package spinalhdl.nicport
 import spinal.core._
 import spinal.lib._
 
@@ -170,10 +170,6 @@ case class BlockDecoder2(qws: Int) extends Component {
         state.nextActivePacket := False
       }
 
-      //println(orderedSetErrors)
-      //orderedSetErrors := orderedSetErrors + U(state.orderedSetErrors)
-      //otherErrors := otherErrors + U(state.otherErrors)
-
       assert(state.outputData.getBitsWidth % 64 == 0)
       state.output.validQWs := U(state.outputData.getBitsWidth / 64)
       state.output.dataOut := state.outputData.resize(256 bits)
@@ -190,7 +186,6 @@ case class BlockDecoder2(qws: Int) extends Component {
         state.output.terminateLength := U(0)
         state.output.terminateQW := U(0)
       }
-      // TODO act on state
     } else {
       val block = blocks(0)
       val next = blocks(1 until blocks.length)
