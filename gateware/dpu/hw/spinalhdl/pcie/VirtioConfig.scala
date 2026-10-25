@@ -323,6 +323,8 @@ case class VirtioMsiX() extends Component {
     val req = master Stream (Fragment(TLP(TLP_RQ_User())))
   }
 
+  io.req.setIdle()
+
   val addr = Vec.fill(4)(Reg(UInt(64 bits)) init U(0))
   val data = Vec.fill(4)(Reg(Bits(32 bits)) init B(0))
   val mask = Vec.fill(4)(Reg(Bool()) init True)
@@ -356,7 +358,7 @@ case class VirtioMsiX() extends Component {
     }
   }
 
-  io.bus_pba.DAT_MISO := pba.asBits
+  io.bus_pba.DAT_MISO := pba.asBits.resized
   io.bus_pba.ACK := False
 
   when (io.bus_pba.CYC & io.bus_pba.STB) {
@@ -372,7 +374,7 @@ case class VirtioMsiX() extends Component {
   // just set PBA, so we'll do it later.
   val deferred = pba.asBits & ~mask.asBits
 
-  val fsm: StateMachine = new StateMachine {
+  val fsm = new StateMachine {
     val vector = Reg(UInt(2 bits))
 
     // Entry point state: Wait for a trigger (direct or deferred).
@@ -403,7 +405,7 @@ case class VirtioMsiX() extends Component {
       whenIsActive {
         val desc = PcieRQDescriptor()
         desc.addressType := B"2'b00"
-        desc.addressDW := addr(vector)
+        desc.addressDW := addr(vector)(63 downto 2)
         desc.dwordCount := U(1)
         desc.reqType := B"4'b0001"
         desc.poisoned := False
@@ -447,11 +449,11 @@ case class VirtioMsiX() extends Component {
         }
       }
     }
+  }
 
-    // Make sure we handle triggers even while sending another interrupt.
-    when (io.trigger.fire && !fsm.isActive(idle)) {
-      pba(io.trigger.payload) := True
-    }
+  // Make sure we handle triggers even while sending another interrupt.
+  when (io.trigger.fire && !fsm.isActive(fsm.idle)) {
+    pba(io.trigger.payload) := True
   }
 }
 

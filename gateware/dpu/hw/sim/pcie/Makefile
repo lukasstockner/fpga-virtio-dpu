@@ -1,7 +1,7 @@
 SIM = verilator
-VERILOG_SOURCES += ../../gen/sim/pcie/PcieSystem.v ip.v
+VERILOG_SOURCES += ../../gen/sim/pcie/DUT.v ip.v
 COCOTB_TEST_MODULES = test
-COCOTB_TOPLEVEL = PcieSystem
+COCOTB_TOPLEVEL = DUT
 EXTRA_ARGS += --trace --trace-structs
 CUSTOM_SIM_DEPS += copy_bin
 

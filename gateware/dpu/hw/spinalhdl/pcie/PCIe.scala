@@ -86,7 +86,8 @@ case class PCIeStatus() extends Bundle {
 // The entire PCIe subsystem.
 // Default clock domain is cdSys, and the component defines two additional
 // clock domains (for the PCIe user logic and for DRP, respectively).
-case class PcieSystem(with_ila: Boolean, with_drp: Boolean, with_sniffer: Boolean, with_phy: Boolean) extends Component {
+case class PcieSystem(with_ila: Boolean, with_drp: Boolean, with_sniffer: Boolean, with_phy: Boolean, queueBits: BitCount, reassemblyBytes: Int, descPerMessage: Int) extends Component {
+  val reassemblyPosBits = BigInt(reassemblyBytes).bitLength bits
   val io = new Bundle {
     val slot_rx = with_phy generate (in port Vec.fill(4)(DiffPair()))
     val slot_tx = with_phy generate (out port Vec.fill(4)(DiffPair()))
@@ -102,6 +103,20 @@ case class PcieSystem(with_ila: Boolean, with_drp: Boolean, with_sniffer: Boolea
     val control = in port PCIeControl()
     val commands = in port PCIeCommands()
     val done = out port PCIeDone()
+
+    val msq_queues_ready = out port Bits(1 << queueBits.value bits)
+    val msg_complete = slave Stream (MessageCompleteReq(queueBits))
+
+    // Channel to read message data
+    val msg_read_req = slave Stream (MessageReadReq(reassemblyPosBits))
+    val msg_read_rsp = master Stream (Fragment(Bits(128 bits)))
+
+    // Channel to write message data
+    val msg_write = slave Stream(Fragment(MessageWriteReq(queueBits)))
+
+    // Channel to resolve queue numbers to message info
+    val msg_info_req = slave Flow(UInt(queueBits))
+    val msg_info_rsp = master Flow(MessageInfo(reassemblyPosBits))
   }
 
   val cdPcie = ClockDomain.internal("pcie")
@@ -270,7 +285,7 @@ case class PcieSystem(with_ila: Boolean, with_drp: Boolean, with_sniffer: Boolea
     val config = VirtioConfig(1 bits, 2)
     bar.io.bus <> config.io.bus
 
-    val queues = VirtioQueueHandler(1 bits, 16384, 8)
+    val queues = VirtioQueueHandler(queueBits, reassemblyBytes, descPerMessage)
     queues.io.req >> rqBus
     queues.io.rsp << rcBus
     queues.io.msix_req << config.io.req
@@ -281,19 +296,13 @@ case class PcieSystem(with_ila: Boolean, with_drp: Boolean, with_sniffer: Boolea
 
     queues.io.queue_kick << config.io.queue_kick
 
-    // TODO: Replace this (auto-completes all messages) with an actual application
-    val readyQueue = OHToUInt(OHMasking.first(queues.io.queue_ready))
-    val readyQueueValid = queues.io.queue_ready.orR
-    queues.io.info_req := readyQueue
-    val completeReq = MessageCompleteReq(queues.queueBits)
-    completeReq.queue := readyQueue
-    completeReq.numDesc := queues.io.info_rsp.numDesc
-    completeReq.length := queues.io.info_rsp.writeLen
-    completeReq.id := queues.io.info_rsp.id
-    completeReq.pollerSlot := queues.io.info_rsp.pollerSlot
-    completeReq.readSlot := queues.io.info_rsp.readSlot
-    queues.io.queue_complete.payload := completeReq
-    queues.io.queue_complete.valid := readyQueueValid
+    queues.io.message_read_req << io.msg_read_req
+    queues.io.message_read_rsp >> io.msg_read_rsp
+    queues.io.message_write << io.msg_write
+    queues.io.info_req << io.msg_info_req
+    queues.io.info_rsp >> io.msg_info_rsp
+    io.msq_queues_ready := queues.io.queue_ready
+    queues.io.queue_complete << io.msg_complete
   })
 
   // Connect status

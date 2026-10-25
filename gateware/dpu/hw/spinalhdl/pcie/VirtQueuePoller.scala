@@ -36,10 +36,12 @@ case class ReadTag(queueBits: BitCount) extends Bundle {
 
 case class MessageInfo(reassemblyPosBits: BitCount) extends Bundle {
   // Slot index for the VirtioQueuePoller
-  val pollerSlot = UInt(1 bits)
+  val messageSlot = UInt(1 bits)
+  // Whether the message has any read data
+  val hasReadSlot = Bool()
   // Slot index for the VirtioQueueReader
   val readSlot = UInt(1 bits)
-  // Total length of all readable iovecs (0 also means no read buffer)
+  // Total length of all readable iovecs
   val readLen = UInt(reassemblyPosBits)
   // Total length of all writeable iovecs
   val writeLen = UInt(32 bits)
@@ -82,12 +84,15 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
     // Channel that provides the next free read buffer slot
     val next_read_slot = slave Stream(UInt(1 bits))
 
+    // Channel to send write iovec info the Writer.
+    val write_iovecs = master Flow (WriteIovecAddReq(queueBits, descPerMessage))
+
     // Channel to issue commands to mark a slot as free
     val free_cmds = slave Flow (PollSlotFreeReq(queueBits))
 
-    // Channel to resolve queue numbers to read slots
-    val info_req = in port UInt(queueBits)
-    val info_rsp = out port MessageInfo(reassemblyPosBits)
+    // Channel to resolve queue numbers to message info
+    val info_req = slave Flow(UInt(queueBits))
+    val info_rsp = master Flow(MessageInfo(reassemblyPosBits))
 
     val err = out port UInt(8 bits)
   }
@@ -97,6 +102,7 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
   io.queue_info.setIdle()
   io.fetch_req.setIdle()
   io.next_read_slot.setBlocked()
+  io.write_iovecs.setIdle()
 
   // Tracks whether we need to poll this queue.
   val needsPoll = Reg(Bits(numQueues bits)) init B(0)
@@ -114,9 +120,6 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
   // Tracks state of message slots.
   // Currently, we make space for full messages per queue.
   val slots = Vec.fill(numQueues)(Vec.fill(2)(Reg(MessageSlotEntry(descPerMessage, reassemblyPosBits)).initZero()))
-  // Holds available write iovecs for each slot.
-  val slotAddr = Mem(UInt(64 bits), descPerMessage * 2 * numQueues)
-  val slotLength = Mem(UInt(32 bits), descPerMessage * 2 * numQueues)
   val slotFree = slots.map(_.map(!_.ready).orR).asBits
   val readySlot = slots.map(slots => Mux(slots(0).ready, U(0), U(1)))
   io.queue_ready := slots.map(_.map(slot => slot.ready && slot.readReady).orR).asBits
@@ -148,13 +151,15 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
   val messageSlot = Reg(UInt(1 bits))
 
   // Resolve queue numbers to read slots
-  val infoSlot = slots(io.info_req)(readySlot(io.info_req))
-  io.info_rsp.pollerSlot := readySlot(io.info_req)
-  io.info_rsp.readSlot := infoSlot.readSlot
-  io.info_rsp.readLen := infoSlot.readLen
-  io.info_rsp.writeLen := infoSlot.writeLen
-  io.info_rsp.numDesc := infoSlot.numDesc
-  io.info_rsp.id := infoSlot.id
+  val infoSlot = slots(io.info_req.payload)(readySlot(io.info_req.payload))
+  io.info_rsp.payload.messageSlot := readySlot(io.info_req.payload)
+  io.info_rsp.payload.hasReadSlot := infoSlot.hasReadSlot
+  io.info_rsp.payload.readSlot := infoSlot.readSlot
+  io.info_rsp.payload.readLen := infoSlot.readLen
+  io.info_rsp.payload.writeLen := infoSlot.writeLen
+  io.info_rsp.payload.numDesc := infoSlot.numDesc
+  io.info_rsp.payload.id := infoSlot.id
+  io.info_rsp.valid := io.info_req.valid
 
   // Handle read request completions
   when(io.fetch_rsp.fire) {
@@ -389,9 +394,12 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
               newMessage.numWriteIovecs := iovecPos + 1
               newMessage.writeLen := message.writeLen + descriptor.length.resized
 
-              val index = (pollQueue ## messageSlot ## iovecPos.resize(descIndexBits)).asUInt
-              slotAddr.write(index, descriptor.addr, ConditionalContext.isTrue())
-              slotLength.write(index, descriptor.length, ConditionalContext.isTrue())
+              io.write_iovecs.payload.addr := descriptor.addr
+              io.write_iovecs.payload.length := descriptor.length
+              io.write_iovecs.payload.queue := pollQueue
+              io.write_iovecs.payload.slot := messageSlot
+              io.write_iovecs.payload.index := iovecPos.resized
+              io.write_iovecs.valid := True
             }
 
             consumedDesc := True

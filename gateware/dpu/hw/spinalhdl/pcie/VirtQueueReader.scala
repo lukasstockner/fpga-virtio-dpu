@@ -85,11 +85,12 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: I
     reassemblyFree(io.free_cmds.payload) := True
   }
 
-  val reading = Reg(Bool) init False clearWhen(io.read_rsp.lastFire)
+  val reading = Reg(Bool) init False
   val readingReq = Reg(MessageReadReq(reassemblyPosBits))
   io.read_req.ready := !reading
   when (io.read_req.fire) {
     readingReq := io.read_req.payload
+    reading := True
   }
   val readingPos = readingReq.pos.resize(reassembly.addressWidth - readingReq.slot.getWidth)
   io.read_rsp.payload.fragment := reassembly.readSync((readingReq.slot ## readingPos).asUInt, reading)
@@ -212,6 +213,7 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: I
         desc.completerBus := U(0)
         desc.tc := B(0)
         desc.attrs.noSnoop := False
+        // TODO: Should probably be enabled for all our TLPs (not just here)
         desc.attrs.idBasedOrdering := False
         // Buffer must be valid from when it was made available to when we mark it used,
         // so no need to enforce ordering here - we know we won't mark it used until this is done.
