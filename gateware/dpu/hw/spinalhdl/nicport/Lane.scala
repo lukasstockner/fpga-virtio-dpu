@@ -52,11 +52,10 @@ case class Lane(ident: String, cdRx: ClockDomain, cdTx: ClockDomain, cdSys: Cloc
     // NOTE: Bit ordering is LSB-first, as in 802.3.
     // Bits 0 and 1 are the header, 2 to 65 are data.
     val tx = slave Stream(Block())
-    val tx_running = out port Bool()
 
     // RX data bus (synchronous to RX clock)
     val rx = master Flow(Block())
-    val rx_running = out port Bool()
+    val rx_slip = in port Bool()
 
     // Debug
     val loopback = in port Bool()  // Async
@@ -70,25 +69,14 @@ case class Lane(ident: String, cdRx: ClockDomain, cdTx: ClockDomain, cdSys: Cloc
   val gty = GTY("gty_qsfp_" + ident.toLowerCase(), rxClk = cdRx, txClk = cdTx)
 
   val rx = new ClockingArea(cdRx) {
-    val data = gty.io.rxdata_out(0 to 63).reversed
-    val header = gty.io.rxheader_out(0 to 1).reversed
     // Register so we can safely CDC it
     val running = RegNext(gty.io.gtwiz_reset.rx_done_out)
 
-    // Block locking
-    // TODO: Redesign for stream interface for consistency
-    val blockLock = BlockLock()
-    blockLock.io.running := running
-    blockLock.io.header := header
-    gty.io.rxgearboxslip_in := blockLock.io.do_slip
+    io.rx.valid := running
+    io.rx.payload.data := gty.io.rxdata_out(0 to 63).reversed
+    io.rx.payload.header := gty.io.rxheader_out(0 to 1).reversed
 
-    io.rx.payload.data := data
-    io.rx.payload.header := header
-    io.rx.valid := running && blockLock.io.locked
-
-    io.rx_running := running
-
-    val resetDone = RegNext(gty.io.rxresetdone_out)
+    gty.io.rxgearboxslip_in := io.rx_slip
   }
 
   val tx = new ClockingArea(cdTx) {
@@ -100,8 +88,6 @@ case class Lane(ident: String, cdRx: ClockDomain, cdTx: ClockDomain, cdSys: Cloc
     gty.io.txdata_in := io.tx.payload.data.reversed.resize(128)
     gty.io.txheader_in := io.tx.payload.header.reversed.resize(6)
     gty.io.txsequence_in := 0 // Always low for 64bit datapath
-
-    io.tx_running := running
   }
 
   // GTY SerDes

@@ -112,8 +112,15 @@ case class NICPort() extends Component {
 
       // Perform block and alignment locking on this lane
       val rx = new ClockingArea(cdRx(i)) {
+        val running = lane.io.rx.valid
+
+        // Block locking
+        val blockLock = BlockLock()
+        blockLock.io.raw <> lane.io.rx
+        blockLock.io.do_slip <> lane.io.rx_slip
+
         // 66b block locking
-        val locked = RegNext(lane.io.rx.valid)
+        val locked = RegNext(blockLock.io.blocks.valid)
 
         val lockedFor = Reg(UInt(48 bits))
         when(locked) {
@@ -124,7 +131,7 @@ case class NICPort() extends Component {
 
         // Alignment marker locking
         val markerLock = MarkerLock(16383)
-        markerLock.io.input << lane.io.rx
+        markerLock.io.input << blockLock.io.blocks
         val aligned = RegNext(markerLock.io.output.locked)
 
         val alignedFor = Reg(UInt(48 bits))
@@ -134,6 +141,8 @@ case class NICPort() extends Component {
           alignedFor := 0
         }
       }
+
+      val tx_running = lane.io.tx.ready
 
       // Hook up debug ports
       lane.io.drp <> io.drp(i)
@@ -194,8 +203,8 @@ case class NICPort() extends Component {
   for ((lane, i) <- lanes.zipWithIndex) {
     io.status.marker_lock(i) := BufferCC.withTag(lane.rx.aligned)
     io.status.block_lock(i) := BufferCC.withTag(lane.rx.locked)
-    io.status.rx_running(i) := BufferCC.withTag(lane.lane.io.rx_running)
-    io.status.tx_running(i) := BufferCC.withTag(lane.lane.io.tx_running)
+    io.status.rx_running(i) := BufferCC.withTag(lane.rx.running)
+    io.status.tx_running(i) := BufferCC.withTag(lane.tx_running)
     io.status.rx_clock(i) := BufferCC.withTag(rxClockGens(i).io.active)
 
     io.counters.block_lock_for(i) := BufferCC.withTag(lane.rx.lockedFor)

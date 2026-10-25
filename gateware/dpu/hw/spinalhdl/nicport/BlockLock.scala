@@ -9,15 +9,14 @@ import spinal.lib.eda.TimingExtractor
 
 case class BlockLock() extends Component {
   val io = new Bundle {
-    val running = in port Bool()
-    val header = in port Bits(2 bits)
+    val raw = slave Flow(Block())
     val do_slip = out port Bool()
-    val locked = out port Bool()
+    val blocks = master Flow(Block())
   }
 
   // We start with no lock
   val locked = Reg(Bool, False)
-  io.locked := locked
+  io.raw.takeWhen(locked) >> io.blocks
 
   val doSlip = Reg(Bool, False)
   io.do_slip := doSlip
@@ -27,7 +26,7 @@ case class BlockLock() extends Component {
     val numInvalidHeaders = Reg(UInt(5 bits))
 
     always {
-      when (!io.running) {
+      when (!io.raw.valid) {
         forceGoto(stateInit)
       }
     }
@@ -50,7 +49,7 @@ case class BlockLock() extends Component {
     val stateTestHeader: State = new State {
       // Test the current header, we have one every clock
       whenIsActive {
-        when (io.header(0) =/= io.header(1)) {
+        when (io.raw.payload.header(0) =/= io.raw.payload.header(1)) {
           goto(stateValidHeader)
         } otherwise {
           goto(stateInvalidHeader)
