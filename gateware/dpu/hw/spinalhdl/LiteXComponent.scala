@@ -81,6 +81,17 @@ case class QSFP() extends Component {
   pcie.io.commands.write_address_set <> io.commands.pcie_write_address_set
   pcie.io.dmaBus >> io.dma_bus
   pcie.io.control <> io.control.pcie
+  new ClockingArea(pcie.cdPcie) {
+    // Serve TX queue, block RX
+    val device = BlackHoleDevice(pcie.queueBits, pcie.reassemblyPosBits, 1)
+    device.io.msg_complete >> pcie.io.msg_complete
+    device.io.msg_queues_ready := pcie.io.msq_queues_ready
+    device.io.msg_info_req >> pcie.io.msg_info_req
+    device.io.msg_info_rsp << pcie.io.msg_info_rsp
+    device.io.msg_read_req >> pcie.io.msg_read_req
+    device.io.msg_read_rsp << pcie.io.msg_read_rsp
+    device.io.msg_write >> pcie.io.msg_write
+  }
 
   // Mux DRP bus
   val drpPorts = nicPort.io.drp ++ pcie.io.drp

@@ -347,7 +347,7 @@ case class Drp() extends Bundle {
   val _do = out port Bits(16 bits)
   val di = in port Bits(16 bits)
 
-  _do.setName("do")
+  _do.setPartialName("do")
 }
 
 case class PCIE4C(drpClockDomain: ClockDomain) extends BlackBox {

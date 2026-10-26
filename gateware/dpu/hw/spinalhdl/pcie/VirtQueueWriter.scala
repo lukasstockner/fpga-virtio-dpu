@@ -86,7 +86,7 @@ case class VirtioQueueWriter(queueBits: BitCount, descPerMessage: Int) extends C
     val iovecAddr = iovec_addr_mem.readSync(iovecIndex)
     val iovecLength = iovec_length_mem.readSync(iovecIndex)
 
-    val tlpLength = Reg(UInt(10 bits))
+    val tlpLength = Reg(UInt(12 bits))
 
     // In the last cycle, we might not be able to write the full bus width (depending on iovec/page boundary).
     // Therefore, we need to keep the remainder of the data, and flush it out in the next write.
@@ -121,6 +121,15 @@ case class VirtioQueueWriter(queueBits: BitCount, descPerMessage: Int) extends C
         when(writePos < iovecLength) {
           // We are at the right iovec, so start writing.
           goto(sendHeader)
+          // A single write request may not extend past the end of the page, and may not exceed MPS.
+          // Additionally, of course we don't want to write past the end of the iovec.
+          // TODO: Make sure the optimizer skips the higher bits here
+          val targetAddr = iovecAddr + writePos
+          val pageEnd = (targetAddr + U"13'x1000") & U"64'xFFFFFFFFFFFFF000"
+          val pageMaxLen = (pageEnd - targetAddr).resize(32 bits)
+          // Write length is minimum of pageMaxLen, iovecLength, writeLength and MPS
+          // TODO: Pass in value of MPS instead of hardcoding
+          tlpLength := pageMaxLen.min(U(128)).min(iovecLength.min(writeLength)).resized
         } otherwise {
           // Seek to the next iovec.
           writePos := writePos - iovecLength
@@ -138,21 +147,10 @@ case class VirtioQueueWriter(queueBits: BitCount, descPerMessage: Int) extends C
           io.err := U(1)
         }
 
-        // A single write request may not extend past the end of the page, and may not exceed MPS.
-        // Additionally, of course we don't want to write past the end of the iovec.
-        // TODO: Make sure the optimizer skips the higher bits here
-        val pageEnd = (targetAddr + U"13'x1000") & U"64'xFFFFFFFFFFFFF000"
-        val pageMaxLen = (pageEnd - targetAddr).resize(32 bits)
-        // TODO: Pass in value of MPS instead of hardcoding
-        val maxLen = Mux(pageMaxLen >= U(128), U(128), pageMaxLen)
-        val maxLen2 = Mux(maxLen >= iovecLength, iovecLength, maxLen)
-        val writeLen = Mux(writeLength > maxLen2, maxLen2, writeLength)
-        tlpLength := writeLen.resized
-
         val desc = PcieRQDescriptor()
         desc.addressType := B"2'b00"
         desc.addressDW := targetAddr(63 downto 2)
-        desc.dwordCount := (writeLen + U(3))(12 downto 2) // Round up to DW
+        desc.dwordCount := (tlpLength + U(3))(11 downto 2).resized // Round up to DW
         desc.reqType := B"4'b0001"
         desc.poisoned := False
         desc.requesterFunc := U(0)
@@ -175,7 +173,7 @@ case class VirtioQueueWriter(queueBits: BitCount, descPerMessage: Int) extends C
         io.req.payload.fragment.data := desc.asBits
         io.req.payload.fragment.keep_dw := B"4'b1111"
         // Build first and last DW byte masks.
-        switch(writeLen) {
+        switch(tlpLength) {
           // Assumes DW alignment, so we only get a non-1111 mask if we only write less than one DW.
           is(U(0)) {
             // Should not happen
@@ -195,8 +193,8 @@ case class VirtioQueueWriter(queueBits: BitCount, descPerMessage: Int) extends C
             io.req.payload.fragment.user.first_be := B"4'b1111"
           }
         }
-        when(writeLen > U(4)) {
-          switch(writeLen(1 downto 0)) {
+        when(tlpLength > U(4)) {
+          switch(tlpLength(1 downto 0)) {
             // Whole-DW write
             is(U(0)) {
               io.req.payload.fragment.user.last_be := B"4'b1111"
@@ -218,8 +216,8 @@ case class VirtioQueueWriter(queueBits: BitCount, descPerMessage: Int) extends C
         }
 
         when(io.req.fire) {
-          writePos := writePos + writeLen
-          writeLength := writeLength - writeLen
+          writePos := writePos + tlpLength
+          writeLength := writeLength - tlpLength
           goto(sendData)
         }
       }

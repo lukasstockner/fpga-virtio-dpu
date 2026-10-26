@@ -71,8 +71,8 @@ case class MessageCompleteReq(queueBits: BitCount) extends Bundle {
   val length = UInt(32 bits)
   // The buffer ID of the message.
   val id = UInt(16 bits)
-  // Slot index for the VirtioQueuePoller
-  val pollerSlot = UInt(1 bits)
+  // Slot index for the VirtioQueuePoller and VirtioQueueWriter
+  val messageSlot = UInt(1 bits)
   // Whether this message has a read slot
   val hasReadSlot = Bool()
   // Slot index for the VirtioQueueReader
@@ -90,7 +90,7 @@ case class MessageCompleteReq(queueBits: BitCount) extends Bundle {
   def toPoller() : PollSlotFreeReq = {
     val req = PollSlotFreeReq(queueBits)
     req.queue := this.queue
-    req.slot := this.pollerSlot
+    req.slot := this.messageSlot
     req
   }
 

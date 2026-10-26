@@ -8,6 +8,7 @@ import spinal.lib._
 
 case class NICPortControl() extends Bundle {
   val loopback = Bool()
+  val autoneg = Bool()
 }
 
 case class NICPortStatus() extends Bundle {
@@ -21,6 +22,8 @@ case class NICPortStatus() extends Bundle {
   val tx_clock = Bool()
   val rx_running = Bits(4 bits)
   val tx_running = Bits(4 bits)
+
+  val autoneg = Vec.fill(4)(AutonegRXStatus())
 }
 
 case class NICPortCounters() extends Bundle {
@@ -91,6 +94,7 @@ case class NICPort() extends Component {
   val gtyCommon = cdLane(GTYCommon())
   gtyCommon.io.qpll0_refclk := refClockBuffer.io.O
 
+  val autonegReg = RegNext(io.control.autoneg)
   val lanes = List("a", "b", "c", "d").zipWithIndex.map{case (ident, i) =>
     new Area {
       val lane = cdLane(Lane(ident, cdRx(i), cdTx, cdSys))
@@ -114,14 +118,12 @@ case class NICPort() extends Component {
       val rx = new ClockingArea(cdRx(i)) {
         val running = lane.io.rx.valid
 
+        // Autonegotiation
+        val autoneg = AutonegRX()
+
         // Block locking
         val blockLock = BlockLock()
-        blockLock.io.raw <> lane.io.rx
-        blockLock.io.do_slip <> lane.io.rx_slip
-
-        // 66b block locking
-        val locked = RegNext(blockLock.io.blocks.valid)
-
+        val locked = blockLock.io.blocks.valid
         val lockedFor = Reg(UInt(48 bits))
         when(locked) {
           lockedFor := lockedFor + 1
@@ -129,10 +131,16 @@ case class NICPort() extends Component {
           lockedFor := 0
         }
 
+        // Forward RX data based on autoneg command
+        val doAutoneg = BufferCC.withTag(autonegReg)
+        lane.io.rx.takeWhen(!doAutoneg) >> blockLock.io.raw
+        lane.io.rx.takeWhen(doAutoneg) >> autoneg.io.raw
+        lane.io.rx_slip := Mux(doAutoneg, autoneg.io.do_slip, blockLock.io.do_slip)
+
         // Alignment marker locking
         val markerLock = MarkerLock(16383)
         markerLock.io.input << blockLock.io.blocks
-        val aligned = RegNext(markerLock.io.output.locked)
+        val aligned = markerLock.io.output.locked
 
         val alignedFor = Reg(UInt(48 bits))
         when(aligned) {
@@ -142,7 +150,21 @@ case class NICPort() extends Component {
         }
       }
 
-      val tx_running = lane.io.tx.ready
+      val tx = new ClockingArea(cdTx) {
+        val running = lane.io.tx.ready
+
+        val autoneg = AutonegTX()
+
+        // Forward TX data based on autoneg command
+        val blocks = Stream(Block())
+        when (BufferCC.withTag(autonegReg)) {
+          lane.io.tx.payload := autoneg.io.tx
+          lane.io.tx.valid := True
+          blocks.setBlocked()
+        } otherwise {
+          lane.io.tx << blocks
+        }
+      }
 
       // Hook up debug ports
       lane.io.drp <> io.drp(i)
@@ -195,7 +217,7 @@ case class NICPort() extends Component {
     // Split blocks across lanes
     val streams = StreamFork(encoder.io.output, 4, true)
     for (((lane, stream), i) <- lanes.zip(streams).zipWithIndex) {
-      lane.lane.io.tx << stream.map(_(i))
+      lane.tx.blocks << stream.map(_(i))
     }
   }
 
@@ -204,8 +226,9 @@ case class NICPort() extends Component {
     io.status.marker_lock(i) := BufferCC.withTag(lane.rx.aligned)
     io.status.block_lock(i) := BufferCC.withTag(lane.rx.locked)
     io.status.rx_running(i) := BufferCC.withTag(lane.rx.running)
-    io.status.tx_running(i) := BufferCC.withTag(lane.tx_running)
+    io.status.tx_running(i) := BufferCC.withTag(lane.tx.running)
     io.status.rx_clock(i) := BufferCC.withTag(rxClockGens(i).io.active)
+    io.status.autoneg(i) := BufferCC.withTag(lane.rx.autoneg.io.status)
 
     io.counters.block_lock_for(i) := BufferCC.withTag(lane.rx.lockedFor)
     io.counters.marker_lock_for(i) := BufferCC.withTag(lane.rx.alignedFor)

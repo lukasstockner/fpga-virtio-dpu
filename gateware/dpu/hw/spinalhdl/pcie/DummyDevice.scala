@@ -109,13 +109,8 @@ case class DummyDevice(queueBits: BitCount, reassemblyPosBits: BitCount) extends
     }
     val complete = new State {
       whenIsActive {
-        io.msg_complete.payload.queue := queue
-        io.msg_complete.payload.numDesc := info.numDesc
-        io.msg_complete.payload.length := info.writeLen
-        io.msg_complete.payload.id := info.id
-        io.msg_complete.payload.pollerSlot := info.messageSlot
-        io.msg_complete.payload.readSlot := info.readSlot
-        io.msg_complete.payload.hasReadSlot := info.hasReadSlot
+        
+        io.msg_complete.payload := info.toCompletion(queue, info.writeLen)
         io.msg_complete.valid := True
         when (io.msg_complete.fire) {
           goto (init)

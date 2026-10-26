@@ -49,6 +49,18 @@ case class MessageInfo(reassemblyPosBits: BitCount) extends Bundle {
   val numDesc = UInt(16 bits)
   // Which buffer ID the first descriptor had
   val id = UInt(16 bits)
+
+  def toCompletion(queue: UInt, writeLength: UInt) : MessageCompleteReq = {
+    val req = MessageCompleteReq(queue.getWidth bits)
+    req.queue := queue
+    req.numDesc := this.numDesc
+    req.length := writeLength
+    req.id := this.id
+    req.messageSlot := this.messageSlot
+    req.readSlot := this.readSlot
+    req.hasReadSlot := this.hasReadSlot
+    req
+  }
 }
 
 case class PollSlotFreeReq(queueBits: BitCount) extends Bundle {
