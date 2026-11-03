@@ -1,8 +1,12 @@
 package spinalhdl.nicport
 import spinal.core._
 import spinal.lib._
+import spinal.lib.fsm._
 
 case class DecoderState4() extends Bundle {
+  // Whether we started in the middle of a packet.
+  val startedInPacket = Bool()
+
   // Whether we're in the middle of a packet.
   val inPacket = Bool()
 
@@ -19,9 +23,12 @@ case class DecoderState4() extends Bundle {
 
   // Start a new packet.
   val start = Bool()
-  // The index one of the block *before* the first block of the new packet
+  // The index of the block *before* the first block of the new packet
   // (where the preamble/IPG would be).
   val startFirstBlockPos = UInt(2 bits)
+
+  // The data of the blocks.
+  val data = Bits(256 bits)
 }
 
 case class BlockDecoderSection(val pos: Int) extends Component {
@@ -32,6 +39,12 @@ case class BlockDecoderSection(val pos: Int) extends Component {
   }
 
   io.next := io.prev
+  when (io.block.isTermination()) {
+    // Rotate data to start of block
+    io.next.data(64*pos, 64 bits) := io.block.data.rotateRight(8)
+  } otherwise {
+    io.next.data(64*pos, 64 bits) := io.block.data
+  }
 
   val terminate = io.prev.inPacket && io.block.isTermination()
   val abort = io.prev.inPacket && !(io.block.isData() || io.block.isTermination())
@@ -72,28 +85,22 @@ case class BlockDecoderSection(val pos: Int) extends Component {
  
 case class BlockDecoder4() extends Component {
   val io = new Bundle {
-    val input = slave Stream (Vec.fill(4)(Block()))
-    val output = master Stream (DecoderState4())
+    val input = slave Flow (Vec.fill(4)(Block()))
+    val output = master Flow (DecoderState4())
   }
 
-  val blocks = Stream (Vec.fill(4)(Block()))
-  //val descrambler = Descramble(4)
-  //descrambler.io.in_data << io.input
-  //descrambler.io.out_data >> blocks
-  io.input >> blocks
-
-
   val sections = (0 to 3).map(BlockDecoderSection(_)).toVector
-  (0 to 3).map(i => sections(i).io.block := blocks.payload(i))
+  (0 to 3).map(i => sections(i).io.block := io.input.payload(i))
   (0 to 2).map(i => sections(i + 1).io.prev := sections(i).io.next)
-  val inPacket = RegNextWhen(sections(3).io.next.inPacket, io.output.fire, False)
+  val inPacket = RegNextWhen(sections(3).io.next.inPacket, io.input.valid, False)
   sections(0).io.prev.assignDontCare()
   sections(0).io.prev.abort := False
   sections(0).io.prev.terminate := False
   sections(0).io.prev.start := False
+  sections(0).io.prev.startedInPacket := inPacket
   sections(0).io.prev.inPacket := inPacket
 
-  blocks.translateWith(sections(3).io.next) >-> io.output
+  io.input.translateWith(sections(3).io.next) >-> io.output
 }
 
 object BlockDecoder4Verilog extends App {

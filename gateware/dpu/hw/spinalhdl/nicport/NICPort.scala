@@ -206,7 +206,8 @@ case class NICPort() extends Component {
 
     val resetArea = new ResetArea(!aligned, true) {
       val decoder = WideRxDecoder()
-      decoder.io.input << aligner.io.output
+      //decoder.io.input << aligner.io.output
+      decoder.io.input.setIdle()
 
       // TODO: Actually do something with the received blocks
       decoder.io.pushBlocks.ready := True

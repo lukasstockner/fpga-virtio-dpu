@@ -133,7 +133,7 @@ case class MarkerLock(spacing: Int) extends Component {
 case class Aligner(clocks: IndexedSeq[ClockDomain]) extends Component {
   val io = new Bundle {
     val lanes = Vec.fill(clocks.length)(slave(AlignedLane()))
-    val output = master Stream(Vec.fill(clocks.length)(Block()))
+    val output = master Flow(Vec.fill(clocks.length)(Block()))
     val locked = out port Bool()
     val overflow = out port Bool()
   }
@@ -248,5 +248,5 @@ case class Aligner(clocks: IndexedSeq[ClockDomain]) extends Component {
   }
   val shuffledStream = joinedStream.translateWith(shuffled)
   // Don't attempt to read FIFOs when we're not in the running state
-  io.output << shuffledStream.continueWhen(fsm.isActive(fsm.stateRunning))
+  io.output << shuffledStream.continueWhen(fsm.isActive(fsm.stateRunning)).toFlow
 }
