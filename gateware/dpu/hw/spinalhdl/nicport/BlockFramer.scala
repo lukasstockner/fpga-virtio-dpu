@@ -10,13 +10,21 @@ case class PacketEntry() extends Bundle {
   val endBytes = UInt(3 bits)
 }
 
+case class PacketData() extends Bundle {
+  // 32 bytes of packet data.
+  val data = Bits(256 bits)
+  // The length of the packet in bytes.
+  val length = UInt(14 bits)
+  // Whether the packet is good or should be dropped.
+  // Only valid in the last fragment.
+  val good = Bool()
+}
+
 case class BlockFramer() extends Component {
   val io = new Bundle {
     val input = slave Flow (DecoderState4())
     // Packet data
-    val output = master Flow(Fragment(Bits(256 bits)))
-    // Amount of zero padding at the start of the packet.
-    val padLength = out port Reg(UInt(5 bits))
+    val output = master Flow(Fragment(PacketData()))
   }
 
   // 32KiB => a bit more than 3 jumbo packets
@@ -50,6 +58,7 @@ case class BlockFramer() extends Component {
         writeIdx := freeStart
       } elsewhen (info.terminate) {
         // TODO: Special case: Termination with zero bytes, could skip write
+        // TODO: Check length, abort if <64B
 
         // Write the last data
         doWrite := True
@@ -93,7 +102,7 @@ case class BlockFramer() extends Component {
   // The start of the packet is zero-padded, and we provide info
   // about the length of that padding.
   packets.io.pop.setBlocked()
-  val output = Flow(Fragment(Bits(256 bits)))
+  val output = Flow(Fragment(PacketData()))
   output.setIdle()
   io.output <-< output
   val outStream = new Area {
@@ -105,6 +114,9 @@ case class BlockFramer() extends Component {
 
     val nextReadIdx = CombInit(info.startIdx)
     val readData = data.readSync(nextReadIdx)
+
+    val packetLength = Reg(UInt(14 bits))
+    output.payload.fragment.length := packetLength
 
     val alignReg = Reg(Bits(256 bits))
     val alignLen = Reg(UInt(5 bits)) // Amount of valid bytes in alignReg
@@ -124,16 +136,17 @@ case class BlockFramer() extends Component {
         val endBlocks = info.endPos // Only full blocks
         val endBytes = info.endBytes
 
+        val startEndBytes = ((startBlocks +^ endBlocks) << 3) + endBytes
         // How many bytes we have in the last partial fragment.
         // Since we prefix-pad, that becomes the amount of data in the first fragment.
         //
         // May overflow (e.g. 3 blocks in start and end), but that's fine,
         // we only care about tail bytes here so mod 32 is implicit.
-        val tailBytes = UInt(5 bits)
-        tailBytes := ((startBlocks + endBlocks) << 3) + endBytes
+        val tailBytes = startEndBytes.resize(5 bits)
         // Amount of padding bytes in first fragment.
         val padBytes = Mux(tailBytes === U(0), U(0, 5 bits), (U(32) - tailBytes).resize(5 bits))
-        io.padLength := padBytes
+        output.payload.fragment.length := (fullLanes.resize(9 bits) << 5) + startEndBytes.resize(14 bits)
+        packetLength := output.payload.fragment.length
 
         // How many bytes we get in this cycle's read.
         val readBytes = startBlocks << 3
@@ -165,7 +178,7 @@ case class BlockFramer() extends Component {
           output.payload.last := False
 
           // Send out the data, receiver will mask it.
-          output.payload.fragment := rotatedData
+          output.payload.fragment.data := rotatedData
           // The remaining data that wraps around at the end is now at the start,
           // so put it into the alignment register.
           alignReg := rotatedData
@@ -186,11 +199,12 @@ case class BlockFramer() extends Component {
     } otherwise {
       output.valid := True
       output.payload.last := readIdx === endIdx
+      output.payload.fragment.good := True
 
       val rotatedData = readData.rotateLeft(alignLen << 3)
       // Has bits set when alignReg contains valid data there.
       val alignRegMask = ~(B"256'xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff" |<< (alignLen << 3))
-      output.payload.fragment := (alignReg & alignRegMask) | (rotatedData & ~alignRegMask)
+      output.payload.fragment.data := (alignReg & alignRegMask) | (rotatedData & ~alignRegMask)
       alignReg := rotatedData
 
       when (readIdx === endIdx) {
@@ -207,15 +221,13 @@ case class BlockFramer() extends Component {
 case class BlockFramerDUT() extends Component {
   val io = new Bundle {
     val input = slave Flow (Vec.fill(4)(Block()))
-    val output = master Flow(Fragment(Bits(256 bits)))
-    val padLength = out port UInt(5 bits)
+    val output = master Flow(Fragment(PacketData()))
   }
   val decoder = BlockDecoder4()
   decoder.io.input << io.input
   val framer = BlockFramer()
   framer.io.input << decoder.io.output
   framer.io.output >> io.output
-  framer.io.padLength <> io.padLength
 }
 
 object BlockFramerVerilog extends App {

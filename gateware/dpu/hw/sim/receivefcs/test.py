@@ -27,6 +27,7 @@ def gen_packets():
     prbs = prbs31(0xdeadbeef)
     while True:
         do_corrupt = next(prbs) < 0x10000000
+        is_bad = next(prbs) < 0x10000000
         length = random.randint(64, 128)
         data = bytearray(next(prbs) for _ in range(length - 4))
         data += zlib.crc32(data).to_bytes(4, 'little')
@@ -34,20 +35,24 @@ def gen_packets():
             data[1] ^= 0x01
         padLength = (32 - (len(data) % 32)) % 32
         data = bytearray(0x00 for _ in range(padLength)) + data
-        yield (padLength, [data[i:i+32] for i in range(0, length, 32)])
+        yield (len(data), is_bad, [data[i:i+32] for i in range(0, length, 32)])
 
 async def send_packets(dut):
     await FallingEdge(dut.clk)
-    for (padLength, fragments) in gen_packets():
-        dut.io_padLength.value = padLength
+    for (length, is_bad, fragments) in gen_packets():
+        dut.io_input_payload_fragment_length.value = length
         for i, data in enumerate(fragments):
             # Simulate occasional stalls
             while random.random() < 0.05:
-                dut.io_inPackets_valid.value = False
+                dut.io_input_valid.value = False
                 await FallingEdge(dut.clk)
-            dut.io_inPackets_payload_fragment.value = cocotb.types.LogicArray.from_bytes(data, byteorder='little')
-            dut.io_inPackets_payload_last.value = (i+1) == len(fragments)
-            dut.io_inPackets_valid.value = True
+            dut.io_input_payload_fragment_data.value = cocotb.types.LogicArray.from_bytes(data, byteorder='little')
+            if i+1 == len(fragments):
+                dut.io_input_payload_last.value = True
+                dut.io_input_payload_fragment_good.value = not is_bad
+            else:
+                dut.io_input_payload_last.value = False
+            dut.io_input_valid.value = True
             await FallingEdge(dut.clk)
 
 @cocotb.test()
@@ -67,17 +72,25 @@ async def test(dut):
 
     n = 0
     do_corrupt = next(prbs) < 0x10000000
+    is_bad = next(prbs) < 0x10000000
+    prev_length = None
     while True:
         await FallingEdge(dut.clk)
-        if dut.io_outPackets_valid.value:
-            data = dut.io_outPackets_payload_fragment.value.to_bytes(byteorder='little')
-            if dut.io_outPackets_payload_last.value:
-                data = data[0:32-dut.io_outPadLength.value.to_unsigned()]
-                assert dut.io_outValid.value != do_corrupt
+        if dut.io_output_valid.value:
+            data = dut.io_output_payload_fragment_data.value.to_bytes(byteorder='little')
+            length = dut.io_output_payload_fragment_length.value.to_unsigned()
+            assert prev_length in (None, length)
+            if dut.io_output_payload_last.value:
+                data = data[0:32-(length % 32)]
+                assert dut.io_output_payload_fragment_good.value != (do_corrupt or is_bad)
+                prev_length = None
+            else:
+                prev_length = length
             for byte in data:
                 assert do_corrupt or byte == next(prbs)
-            if dut.io_outPackets_payload_last.value:
+            if dut.io_output_payload_last.value:
                 do_corrupt = next(prbs) < 0x10000000
+                is_bad = next(prbs) < 0x10000000
 
         if n % 1000 == 0:
             print(n)

@@ -46,15 +46,12 @@ case class CRC() extends Component {
 
 case class ReceiveFCS() extends Component {
   val io = new Bundle {
-    val inPackets = slave Flow(Fragment(Bits(256 bits)))
-    val padLength = in port UInt(5 bits)
-
-    val outPackets = master Flow(Fragment(Bits(256 bits)))
-    val outPadLength = out port Reg(UInt(5 bits))
-    val outValid = out port Reg(Bool())
+    val input = slave Flow(Fragment(PacketData()))
+    val output = master Flow(Fragment(PacketData()))
   }
 
-  io.outValid := False
+  val inPacket = io.input.payload.fragment
+  val inPadLength = (U(32) - inPacket.length(4 downto 0)).resize(5 bits)
   
   val crcState = Reg(Bits(32 bits)) init B(0)
   val crc = CRC()
@@ -63,21 +60,21 @@ case class ReceiveFCS() extends Component {
   // Set the CRC data input - mosty passthrough, we just need to mask
   // out the padding bytes.
   val nextFlip = Reg(Bits(24 bits)) init B(0)
-  when (io.inPackets.first) {
-    val mask = Bits(256 bits).setAll() |<< (io.padLength << 3)
-    val firstFour = B"256'xffffffff" << (io.padLength << 3)
-    crc.io.data := (io.inPackets.payload.fragment & mask) ^ firstFour(255 downto 0)
+  when (io.input.first) {
+    val mask = Bits(256 bits).setAll() |<< (inPadLength << 3)
+    val firstFour = B"256'xffffffff" << (inPadLength << 3)
+    crc.io.data := (inPacket.data & mask) ^ firstFour(255 downto 0)
     nextFlip := firstFour(279 downto 256)
   } otherwise {
-    crc.io.data := io.inPackets.payload.fragment ^ nextFlip.resized
-    when (io.inPackets.fire) {
+    crc.io.data := inPacket.data ^ nextFlip.resized
+    when (io.input.fire) {
       nextFlip := B(0)
     }
   }
 
   // Handle the CRC state output.
-  when (io.inPackets.valid) {
-    when (io.inPackets.payload.last) {
+  when (io.input.valid) {
+    when (io.input.payload.last) {
       // Reset CRC state for next packet
       crcState := B(0)
     } otherwise {
@@ -88,19 +85,18 @@ case class ReceiveFCS() extends Component {
   val crcValid = crc.io.result === B"32'xdebb20e3"
   val crcValidReg = RegNext(crcValid)
 
-  // Set the output pad length.
-  // Since we drop the FCS here, the output will have 4 more pad bytes.
-  // If this overflows, we just have one fragment less.
-  io.outPadLength := RegNextWhen(io.padLength, io.inPackets.isFirst) + U(4)
-
   // Realign the output to have the padding at the end.
-  val output = Flow(Fragment(Bits(256 bits)))
+  val output = Flow(Fragment(PacketData()))
   output.setIdle()
 
+  // Set the output length.
+  // Since we drop the FCS here, the output will have 4 bytes less.
+  output.payload.fragment.length := RegNextWhen(inPacket.length, io.input.isFirst) - U(4)
+
   // Rotate start of data to be at bit 0.
-  val rotated = io.inPackets.payload.fragment.rotateRight(io.padLength << 3)
+  val rotated = inPacket.data.rotateRight(inPadLength << 3)
   // Remember the previous data
-  val prevData = RegNextWhen(rotated, io.inPackets.fire)
+  val prevData = RegNextWhen(rotated, io.input.fire)
 
   // We buffer data for one cycle, so we start outputting on the second fragment,
   // and we'll have one more (partial) fragment to go after the last input fragment.
@@ -109,34 +105,36 @@ case class ReceiveFCS() extends Component {
   // or less, because we trip the FCS from the output. In that case, the last output
   // fragment coincides with the last input fragment.
   val pendingFlush = Reg(Bool) init False
+  val pendingGood = Reg(Bool) init False
   when (pendingFlush) {
-    output.payload.fragment := prevData
-    output.payload.last := True
     output.valid := True
-    io.outValid := crcValidReg
+    output.payload.fragment.good := crcValidReg && pendingGood
+    output.payload.fragment.data := prevData
+    output.payload.last := True
     pendingFlush := False
-  } elsewhen (io.inPackets.isTail) {
+  } elsewhen (io.input.isTail) {
     // Mask that selects valid bits in prevData
-    val mask = Bits(256 bits).setAll() |>> (io.padLength << 3)
-    output.payload.fragment := (rotated & ~mask) | (prevData & mask)
-    when (io.inPackets.isLast) {
-      when (io.padLength >= U(28)) {
+    val mask = Bits(256 bits).setAll() |>> (inPadLength << 3)
+    output.valid := True
+    output.payload.fragment.data := (rotated & ~mask) | (prevData & mask)
+    when (io.input.isLast) {
+      when (inPadLength >= U(28)) {
         // Skip last fragment.
+        output.payload.fragment.good := crcValid && inPacket.good
         output.payload.last := True
-        io.outValid := crcValid
       } otherwise {
         output.payload.last := False
         pendingFlush := True
+        pendingGood := inPacket.good
       }
     } otherwise {
       output.payload.last := False
     }
-    output.valid := True
   }
 
   // Delay by one cycle so we'll have the check result ready
   // even if we drop the last fragment.
-  output >-> io.outPackets
+  output >-> io.output
 }
 
 object ReceiveFCSVerilog extends App {
