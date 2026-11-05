@@ -111,6 +111,9 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
 
   io.err := U(0)
 
+  val wrapCounter = Reg(Bits(numQueues bits))
+  wrapCounter.init(wrapCounter.getAllTrue)
+
   io.queue_info.setIdle()
   io.fetch_req.setIdle()
   io.next_read_slot.setBlocked()
@@ -382,7 +385,7 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
         val consumedDesc = Bool()
         consumedDesc := False
 
-        when (descriptor.flag_avail === descriptor.flag_used) {
+        when (descriptor.flag_avail =/= wrapCounter(pollQueue) || descriptor.flag_used === wrapCounter(pollQueue)) {
           // Descriptor is not available.
           // Should not happen in the middle of a chain.
           when (inChain) {
@@ -479,6 +482,9 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
             val nextQueuePtr = queuePtr + 1
             val wrapQueuePtr = Mux(nextQueuePtr === queueSize, U(0), nextQueuePtr)
             queuePtrs.write(pollQueue, Mux(nextQueuePtr === queueSize, U(0), nextQueuePtr))
+            when (nextQueuePtr === queueSize) {
+              wrapCounter(pollQueue) := ~wrapCounter(pollQueue)
+            }
             newMessage.numDesc := message.numDesc + 1
             when (!descriptor.flag_next) {
               // No next descriptor -> we're done here.
