@@ -20,15 +20,13 @@ case class Control() extends Bundle {
 }
 
 case class Commands() extends Bundle {
-  val nic_reset_pma = Bool()
-  val nic_transmit_packet = Bool()
-  val eye_poll = Bits(8 bits)
+  val nic = NICPortCommands()
   val cfg_read_pop = Bool()
   val pcie_write_address_set = Bool()
 }
 
 case class Done() extends Bundle {
-  val eye_poll = Bits(8 bits)
+  val nic = NICPortDone()
 }
 
 case class QSFP() extends Component {
@@ -67,8 +65,8 @@ case class QSFP() extends Component {
   nicPort.io.status <> io.status.nic
   nicPort.io.counters <> io.counters
   nicPort.io.control <> io.control.nic
-  nicPort.io.commands.reset_pma <> io.commands.nic_reset_pma
-  nicPort.io.commands.transmit_packet <> io.commands.nic_transmit_packet
+  nicPort.io.commands <> io.commands.nic
+  nicPort.io.done <> io.done.nic
 
   val pcie = new PcieSystem(false, true, true, true, 1 bits, 16384, 8);
   pcie.io.slot_rx <> io.pcie_rx
@@ -95,8 +93,6 @@ case class QSFP() extends Component {
 
   // Mux DRP bus
   val drpPorts = nicPort.io.drp ++ pcie.io.drp
-  val eyeCmd = nicPort.io.commands.eye_poll.asBools ++ pcie.io.commands.eye_poll.asBools
-  val eyeDone = nicPort.io.done.eye_poll.asBools ++ pcie.io.done.eye_poll.asBools
   val drpNativePorts = Vec.fill(drpPorts.length)(new Wishbone(io.drp_bus.config))
   for (i <- 0 until drpPorts.length) {
     val adapter = WishboneAdapter(drpNativePorts(i), drpPorts(i), true, true, false)
@@ -110,11 +106,6 @@ case class QSFP() extends Component {
     io.drp_bus,
     mappings
   )
-
-  for (i <- 0 until eyeCmd.length) {
-    eyeCmd(i) <> io.commands.eye_poll(i)
-    eyeDone(i) <> io.done.eye_poll(i)
-  }
 
   noIoPrefix()
 }

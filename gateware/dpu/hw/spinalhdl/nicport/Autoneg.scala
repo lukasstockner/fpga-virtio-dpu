@@ -7,32 +7,24 @@ import spinal.core._
 import spinal.lib._
 import spinal.lib.fsm._
 
-case class AutonegPage() extends Bundle {
-  val selector = Bits(5 bits)
-  val nonce_echoed = Bits(5 bits)
-  val pause_capability = Bits(2 bits)
-  val reserved = Bool()
-  val rf = Bool()
-  val ack = Bool()
-  val np = Bool()
-  val nonce_transmitted = Bits(5 bits)
-  val ability = Bits(23 bits)
-  val fec_25g = Bits(2 bits)
-  val fec_10g = Bits(2 bits)
-}
-
 case class AutonegRXStatus() extends Bundle {
   val block_lock = Bool()
   val page_lock = Bool()
-  val page = AutonegPage()
+  val page = Bits(48 bits)
 }
 
 case class AutonegRX() extends Component {
   val io = new Bundle {
+    // Lane data path
     val raw = slave Flow(Block())
     val do_slip = out port Bool()
 
     val status = out port AutonegRXStatus()
+    // Assert for one cycle to make the component wait for three consistent pages
+    val rx_command = in port Bool()
+    // Asserted for one cycle when three consistent pages were received.
+    // The last one's value is in the `status` output.
+    val rx_done = out port Bool()
   }
 
   val doSlip = Reg(Bool) init False
@@ -160,6 +152,7 @@ case class AutonegRX() extends Component {
     }
   }
 
+  // Receive incoming pages.
   val page = Reg(Bits(48 bits))
   when (pageLock.block.value >= U(4) && pageLock.block.value =/= U(52)) {
     val blockBit = data(54) =/= data(21)
@@ -167,16 +160,30 @@ case class AutonegRX() extends Component {
     page := blockBit ## page(47 downto 1)
   }
 
-  val lastValidPage = RegNextWhen(page, pageLock.locked && pageLock.block.value === U(52)) init B(0)
+  // Provide an interface for awaiting reception of three consistent pages.
+  val poller = new Area {
+    val pageDone = pageLock.block.value === U(52)
+    val pages = History(page, 2, pageDone)
+    val noAckMask = ~B(1 << 14, 48 bits) // Mask out the Ack bit
+    val pagesConsistent = pageDone && ((pages(1) & noAckMask) === (page & noAckMask)) && ((pages(0) & noAckMask) === (page & noAckMask))
 
-  io.status.block_lock := blockLock.locked
-  io.status.page_lock := pageLock.locked
-  io.status.page.assignFromBits(lastValidPage)
+    val waiting = Reg(Bool()) init(False) setWhen(io.rx_command) clearWhen(!pageLock.locked)
+    val rxDone = waiting && pagesConsistent
+    waiting.clearWhen(rxDone)
+
+    val lastValidPage = RegNextWhen(page, waiting && pagesConsistent) init B(0)
+
+    io.status.block_lock := blockLock.locked
+    io.status.page_lock := pageLock.locked
+    io.status.page := lastValidPage
+    io.rx_done := RegNext(rxDone)
+  }
 }
 
 case class AutonegTX() extends Component {
   val io = new Bundle {
     val tx = out port Block()
+    val page = in port Bits(48 bits)
   }
 
   val block = CounterFreeRun(53)
@@ -187,23 +194,10 @@ case class AutonegTX() extends Component {
     prbs := prbs(5 downto 0) ## (prbs(6) ^ prbs(5))
   }
 
-  // The page to be transmitted
-  val page = Bits(49 bits)
-  page(4 downto 0) := B"5'b00001" // Selector
-  page(9 downto 5) := B"5'b00000" // Echoed Nonce
-  page(12 downto 10) := B"3'b000" // Pause
-  page(13) := False // RF
-  page(14) := False // Ack
-  page(15) := False // NP
-  page(20 downto 16) := B"5'b10101" // Transmitted Nonce
-  page(43 downto 21) := B"23'b00000000000000000011000" // Ability: 40GBASE-KR4/CR4
-  page(47 downto 44) := B"4'b0000" // FEC
-  page(48) := prbs(6) // Random bit
-
   // The polarity at the start of the block (after the clock transition)
   val polarity = Reg(Bool()) init False
   // Whether we flip polarity in the middle (the encoded data)
-  val data = (page ## B"4'b0000")(block.value)
+  val data = (prbs(6) ## io.page ## B"4'b0000")(block.value)
 
   // Transmit order is header, then data, both LSB-first.
   io.tx.header.setAllTo(polarity)
@@ -226,11 +220,20 @@ case class AutonegTX() extends Component {
 case class AutonegDUT() extends Component {
   val io = new Bundle {
     val status = out port AutonegRXStatus()
+    val tx_page = in port Bits(48 bits)
+    val rx_command = in port Bool()
+    val rx_done = out port Bool()
   }
 
   val rx = AutonegRX()
   val tx = AutonegTX()
 
+  rx.io.rx_command <> io.rx_command
+  rx.io.rx_done <> io.rx_done
+  rx.io.status <> io.status
+  tx.io.page <> io.tx_page
+
+  // Loopback with bit-slip
   val txData = tx.io.tx.data ## tx.io.tx.header
   val lastData = RegNext(txData)
 
@@ -248,7 +251,6 @@ case class AutonegDUT() extends Component {
     }
   }
 
-  io.status := rx.io.status
 }
 
 object AutonegTest extends App {

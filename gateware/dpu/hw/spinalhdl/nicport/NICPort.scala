@@ -9,6 +9,7 @@ import spinal.lib._
 case class NICPortControl() extends Bundle {
   val loopback = Bool()
   val autoneg = Bool()
+  val autoneg_page = Vec.fill(4)(Bits(48 bits))
 }
 
 case class NICPortStatus() extends Bundle {
@@ -40,10 +41,12 @@ case class NICPortCommands() extends Bundle {
   val reset_pma = Bool()
   val transmit_packet = Bool()
   val eye_poll = Bits(4 bits)
+  val autoneg_rx = Bits(4 bits)
 }
 
 case class NICPortDone() extends Bundle {
   val eye_poll = Bits(4 bits)
+  val autoneg_rx = Bits(4 bits)
 }
 
 case class NICPort() extends Component {
@@ -115,11 +118,14 @@ case class NICPort() extends Component {
       io.qsfp_tx(i) := lane.io.gty_tx
 
       // Perform block and alignment locking on this lane
+      val toggleAutoneg = Reg(Bool).toggleWhen(io.commands.autoneg_rx(i))
       val rx = new ClockingArea(cdRx(i)) {
         val running = lane.io.rx.valid
 
         // Autonegotiation
         val autoneg = AutonegRX()
+        autoneg.io.rx_command := BufferCC.withTag(toggleAutoneg).edge()
+        val toggleAutonegDone = Reg(Bool).toggleWhen(autoneg.io.rx_done)
 
         // Block locking
         val blockLock = BlockLock()
@@ -135,6 +141,9 @@ case class NICPort() extends Component {
         val doAutoneg = BufferCC.withTag(autonegReg)
         lane.io.rx.takeWhen(!doAutoneg) >> blockLock.io.raw
         lane.io.rx.takeWhen(doAutoneg) >> autoneg.io.raw
+        // 802.3 says that autoneg and regular PHY should attempt to lock onto the signal
+        // in parallel, but that would require each to have its own bitslip gearbox,
+        // so keep it exclusive for now. We can emulate that behavior by toggling back and forth.
         lane.io.rx_slip := Mux(doAutoneg, autoneg.io.do_slip, blockLock.io.do_slip)
 
         // Alignment marker locking
@@ -149,11 +158,14 @@ case class NICPort() extends Component {
           alignedFor := 0
         }
       }
+      io.done.autoneg_rx(i) := BufferCC.withTag(rx.toggleAutonegDone).edge()
 
+      val autonegPage = RegNext(io.control.autoneg_page(i))
       val tx = new ClockingArea(cdTx) {
         val running = lane.io.tx.ready
 
         val autoneg = AutonegTX()
+        autoneg.io.page := BufferCC.withTag(autonegPage)
 
         // Forward TX data based on autoneg command
         val blocks = Stream(Block())
