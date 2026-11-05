@@ -81,6 +81,8 @@ case class PCIeStatus() extends Bundle {
   val cfg_space_valid = Bool()
 
   val write_address = UInt(32 bits)
+
+  val sniffer_overflow = Bool()
 }
 
 // The entire PCIe subsystem.
@@ -235,11 +237,13 @@ case class PcieSystem(with_drp: Boolean, with_sniffer: Boolean, with_phy: Boolea
     sniffer.io.rc << rcBus.asFlow
     sniffer.io.dmaBus >> io.dmaBus
     io.status.write_address := sniffer.io.writeAddress
+    io.status.sniffer_overflow := sniffer.io.overflow
     sniffer.io.writeAddressEnd := io.control.write_address_end
     sniffer.io.writeAddressSet.payload := io.control.write_address
     sniffer.io.writeAddressSet.valid := io.commands.write_address_set
   } else {
     io.status.write_address := U(0)
+    io.status.sniffer_overflow := False
   }
 
   // Ext space

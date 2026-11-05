@@ -28,6 +28,8 @@ case class PcieSniffer(cdPcie: ClockDomain) extends Component {
     val writeAddressSet = slave Flow(UInt(32 bits))
     val writeAddress = out port Reg(UInt(32 bits))
     val writeAddressEnd = in port UInt(32 bits)
+
+    val overflow = out port Bool()
   }
 
   def fromStream[T <: Data](payload: Fragment[TLP[T]]): Fragment[SniffedTlp] = {
@@ -51,11 +53,14 @@ case class PcieSniffer(cdPcie: ClockDomain) extends Component {
   val rcFifo = StreamFifoCC(Fragment(SniffedTlp()), 128, cdPcie, this.clockDomain)
 
   val push = new ClockingArea(cdPcie) {
-    cqFifo.io.push << io.cq.map(fromStream).toStream
-    ccFifo.io.push << io.cc.map(fromStream).toStream
-    rqFifo.io.push << io.rq.map(fromStream).toStream
-    rcFifo.io.push << io.rc.map(fromStream).toStream
+    val overflow = Bits(4 bits)
+    val didOverflow = Reg(Bool()) init False setWhen(overflow.orR)
+    cqFifo.io.push << io.cq.map(fromStream).toStream(overflow(0))
+    ccFifo.io.push << io.cc.map(fromStream).toStream(overflow(1))
+    rqFifo.io.push << io.rq.map(fromStream).toStream(overflow(2))
+    rcFifo.io.push << io.rc.map(fromStream).toStream(overflow(3))
   }
+  io.overflow := BufferCC.withTag(push.didOverflow)
 
   val merged = StreamArbiterFactory.roundRobin.fragmentLock.onArgs(cqFifo.io.pop, ccFifo.io.pop, rqFifo.io.pop, rcFifo.io.pop)
 
