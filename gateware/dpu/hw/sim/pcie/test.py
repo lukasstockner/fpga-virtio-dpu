@@ -62,17 +62,17 @@ class MappedRegion:
         await self.window.write(address + self.offset, data)
 
 class Message:
-    def __init__(self, pool: Pool, readLen: list[int], writeLen: list[int], id: int, wrap: bool) -> None:
+    def __init__(self, pool: Pool, readLen: list[int], writeLen: list[int], id: int, wrap: bool, readOfs: int = 0, writeOfs: int = 0) -> None:
         # Remember info for completion check
         self.id = id
         self.wrap = wrap
         self.writeLen = sum(writeLen)
 
-        self.readMem = pool.alloc_region((sum(readLen) + 0xfff) & ~0xfff) if readLen else None
-        self.writeMem = pool.alloc_region((sum(writeLen) + 0xfff) & ~0xfff) if writeLen else None
+        self.readMem = pool.alloc_region((sum(readLen) + 0xfff) & ~0xfff + readOfs) if readLen else None
+        self.writeMem = pool.alloc_region((sum(writeLen) + 0xfff) & ~0xfff + writeOfs) if writeLen else None
         self.descs = []
-        readPos = 0
-        writePos = 0
+        readPos = readOfs
+        writePos = writeOfs
         for length in readLen:
             self.descs.append(bytearray(self.readMem.get_absolute_address(readPos).to_bytes(8, 'little') + length.to_bytes(4, 'little') + id.to_bytes(2, 'little') + b'\x01\x00'))
             readPos += length
@@ -442,7 +442,7 @@ async def test(dut):
 
     # Fill the transmitq
     txMsgA = Message(iovecs, [4096, 1536], [], 0x0000, False)
-    txMsgB = Message(iovecs, [16], [8, 4072, 4096], 0x2222, False)
+    txMsgB = Message(iovecs, [16], [8, 4072, 4096], 0x2222, False, 3, 2)
     txMsgC = Message(iovecs, [4096, 1536], [], 0x5555, False)
     txMsgD = Message(iovecs, [16384], [], 0x7777, False)
     txMsgE = Message(iovecs, [4096]*6+[1337], [], 0x8888, False)
@@ -454,7 +454,7 @@ async def test(dut):
     offset = await txMsgE.push(m_desc[1], offset)
     assert offset == 0x100
 
-    await txMsgB.readMem.write(0, b'Hello World! >:D')
+    await txMsgB.readMem.write(0, b'###Hello World! >:D')
 
     # Notify
     await notify.write(0, b'\x00\x00\x00\x00')
