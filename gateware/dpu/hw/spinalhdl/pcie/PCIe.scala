@@ -86,7 +86,7 @@ case class PCIeStatus() extends Bundle {
 // The entire PCIe subsystem.
 // Default clock domain is cdSys, and the component defines two additional
 // clock domains (for the PCIe user logic and for DRP, respectively).
-case class PcieSystem(with_ila: Boolean, with_drp: Boolean, with_sniffer: Boolean, with_phy: Boolean, queueBits: BitCount, reassemblyBytes: Int, descPerMessage: Int) extends Component {
+case class PcieSystem(with_drp: Boolean, with_sniffer: Boolean, with_phy: Boolean, queueBits: BitCount, reassemblyBytes: Int, descPerMessage: Int) extends Component {
   val reassemblyPosBits = BigInt(reassemblyBytes).bitLength bits
   val io = new Bundle {
     val slot_rx = with_phy generate (in port Vec.fill(4)(DiffPair()))
@@ -226,15 +226,6 @@ case class PcieSystem(with_ila: Boolean, with_drp: Boolean, with_sniffer: Boolea
   val ccBus = ip.io.s_axis_cc.toTLP()
   val rqBus = ip.io.s_axis_rq.toTLP()
   val rcBus = ip.io.m_axis_rc.toTLP()
-
-  if (with_ila) {
-    cdPcie({
-      val ilaCQ = TLP_ILA(cqBus, "cq")
-      val ilaCC = TLP_ILA(ccBus, "cc")
-      val ilaRQ = TLP_ILA(rqBus, "rq")
-      val ilaRC = TLP_ILA(rcBus, "rc")
-    })
-  }
 
   if (with_sniffer) {
     val sniffer = PcieSniffer(cdPcie)
