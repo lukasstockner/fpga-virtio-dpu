@@ -129,6 +129,7 @@ case class VirtioQueueWriter(queueBits: BitCount, descPerMessage: Int) extends C
           val pageMaxLen = (pageEnd - targetAddr).resize(32 bits)
           // Write length is minimum of pageMaxLen, iovecLength, writeLength and MPS
           // TODO: Pass in value of MPS instead of hardcoding
+          // TODO: MPS clamp should include padding at start?
           tlpLength := pageMaxLen.min(U(128)).min(iovecLength.min(writeLength)).resized
         } otherwise {
           // Seek to the next iovec.
@@ -138,19 +139,23 @@ case class VirtioQueueWriter(queueBits: BitCount, descPerMessage: Int) extends C
         }
       }
     }
+    val prefixLength = Reg(UInt(2 bits)) // Number of padding bytes at the start of the write
     val sendHeader = new State {
       whenIsActive {
-        val targetAddr = iovecAddr + writePos
-
-        // TODO: Handle buffers that aren't DW-aligned!
-        when(targetAddr(1 downto 0) =/= U(0)) {
-          io.err := U(1)
+        when (tlpLength === U(0)) {
+          io.err := U(2)
         }
+
+        val targetAddr = iovecAddr + writePos
 
         val desc = PcieRQDescriptor()
         desc.addressType := B"2'b00"
         desc.addressDW := targetAddr(63 downto 2)
-        desc.dwordCount := (tlpLength + U(3))(11 downto 2).resized // Round up to DW
+        // Same logic as in VirtQueueReader
+        val prefixLen = targetAddr(1 downto 0)
+        prefixLength := prefixLen
+        val busLen = prefixLen + tlpLength
+        desc.dwordCount := (busLen + U(3))(11 downto 2).resized
         desc.reqType := B"4'b0001"
         desc.poisoned := False
         desc.requesterFunc := U(0)
@@ -173,43 +178,20 @@ case class VirtioQueueWriter(queueBits: BitCount, descPerMessage: Int) extends C
         io.req.payload.fragment.data := desc.asBits
         io.req.payload.fragment.keep_dw := B"4'b1111"
         // Build first and last DW byte masks.
-        switch(tlpLength) {
-          // Assumes DW alignment, so we only get a non-1111 mask if we only write less than one DW.
-          is(U(0)) {
-            // Should not happen
-            io.err := U(2)
-            io.req.payload.fragment.user.first_be := B"4'b0000"
-          }
-          is(U(1)) {
-            io.req.payload.fragment.user.first_be := B"4'b0001"
-          }
-          is(U(2)) {
-            io.req.payload.fragment.user.first_be := B"4'b0011"
-          }
-          is(U(3)) {
-            io.req.payload.fragment.user.first_be := B"4'b0111"
-          }
-          default {
-            io.req.payload.fragment.user.first_be := B"4'b1111"
-          }
-        }
-        when(tlpLength > U(4)) {
-          switch(tlpLength(1 downto 0)) {
-            // Whole-DW write
-            is(U(0)) {
-              io.req.payload.fragment.user.last_be := B"4'b1111"
-            }
-            // Partial-DW write, skip higher bytes
-            is(U(1)) {
-              io.req.payload.fragment.user.last_be := B"4'b0001"
-            }
-            is(U(2)) {
-              io.req.payload.fragment.user.last_be := B"4'b0011"
-            }
-            is(U(3)) {
-              io.req.payload.fragment.user.last_be := B"4'b0111"
-            }
-          }
+        io.req.payload.fragment.user.first_be := tlpLength.mux(
+            0 -> B"4'b0000",
+            1 -> B"4'b0001",
+            2 -> B"4'b0011",
+            3 -> B"4'b0111",
+            default -> B"4'b1111"
+          ) |<< prefixLen
+        when(busLen > U(4)) {
+          io.req.payload.fragment.user.last_be := busLen(1 downto 0).mux(
+              0 -> B"4'b1111", // Write end is aligned
+              1 -> B"4'b0001",
+              2 -> B"4'b0011",
+              3 -> B"4'b0111",
+            )
         } otherwise {
           // Single-DW write
           io.req.payload.fragment.user.last_be := B"4'b0000"
@@ -229,66 +211,65 @@ case class VirtioQueueWriter(queueBits: BitCount, descPerMessage: Int) extends C
         val usedData = Bool()
         val nextPendingData = Bits(128 bits)
         val nextPendingSize = UInt(4 bits)
-        when (tlpLength > U(16)) {
-          usedData := True
+        val busLen = tlpLength + prefixLength
+        when (busLen > U(16)) {
+          // We'll be sending another fragment after this.
           io.req.payload.last := False
           io.req.payload.fragment.keep_dw(0) := True
           io.req.payload.fragment.keep_dw(1) := True
           io.req.payload.fragment.keep_dw(2) := True
           io.req.payload.fragment.keep_dw(3) := True
+        } otherwise {
+          // This is the last fragment.
+          io.req.payload.last := True
+          io.req.payload.fragment.keep_dw(0) := True
+          io.req.payload.fragment.keep_dw(1) := busLen > U(4)
+          io.req.payload.fragment.keep_dw(2) := busLen > U(8)
+          io.req.payload.fragment.keep_dw(3) := busLen > U(12)
+        }
 
+        val dataLength = tlpLength.min(U(16) - prefixLength) // Amount of data to send in this fragment
+        when (dataLength <= pendingSize) {
+          // We have enough pending data for this fragment, so use it and keep what remains (if any).
+          usedData := False
+          io.req.payload.fragment.data := pendingData |<< (prefixLength << 3)
+          nextPendingData := pendingData |>> (dataLength << 3)
+          nextPendingSize := pendingSize - dataLength.resize(4 bits)
+        } otherwise {
+          // We need more data than we have.
+          usedData := True
+
+          // We need dataLength bytes of data, and we already have pendingSize bytes, so we need
+          // (dataLength - pendingSize) more bytes.
+          // We're getting 16 bytes, so we'll have (16 - (dataLength - pendingSize)) left over.
+          val keepSize = (U(16) - (dataLength - pendingSize)).resize(4 bits)
           // Move data to be sent up, and data to be saved down
           val rotated = io.write.payload.data.rotateLeft(pendingSize << 3)
           // Mask that selects the data to be sent
           val mask = B"128'xffffffffffffffffffffffffffffffff" |<< (pendingSize << 3)
-          // Combine new data to be sent with pending data
-          io.req.payload.fragment.data := (rotated & mask) | (pendingData & ~mask)
+          // Combine new data to be sent with pending data, and add padding if needed
+          val toSend = (rotated & mask) | (pendingData & ~mask)
+          io.req.payload.fragment.data := toSend |<< (prefixLength << 3)
           // Store next pending data (could set the part we just sent to dontCare, but meh)
-          nextPendingData := rotated
-          // Pending size stays the same
-          nextPendingSize := pendingSize
-        } otherwise {
-          io.req.payload.last := True
-          io.req.payload.fragment.keep_dw(0) := True
-          io.req.payload.fragment.keep_dw(1) := tlpLength > U(4)
-          io.req.payload.fragment.keep_dw(2) := tlpLength > U(8)
-          io.req.payload.fragment.keep_dw(3) := tlpLength > U(12)
-          when (tlpLength <= pendingSize) {
-            // We have enough data to finish the TLP, so use it and keep what remains (if any).
-            usedData := False
-            io.req.payload.fragment.data := pendingData
-            nextPendingData := pendingData |>> (tlpLength << 3)
-            nextPendingSize := pendingSize - tlpLength.resize(4 bits)
-          } otherwise {
-            // We need more data than we have.
-            usedData := True
-            // Use all pending data and (tlpLength - pendingSize) bytes of new data, keep the rest of the new data.
-            val keepSize = (U(16) - (tlpLength - pendingSize)).resize(4 bits)
-            // Move data to be sent to the correct spot
-            val rotated = io.write.payload.data.rotateLeft(pendingSize << 3)
-            // Mask that selects the data to be sent (and beyond that, but meh)
-            val mask = B"128'xffffffffffffffffffffffffffffffff" |<< (pendingSize << 3)
-            // Combine new data to be sent with pending data
-            io.req.payload.fragment.data := (rotated & mask) | (pendingData & ~mask)
-            // Store next pending data (could set the part we just sent to dontCare, but meh)
-            nextPendingData := io.write.payload.data.rotateRight(keepSize << 3)
-            nextPendingSize := keepSize
-          }
+          nextPendingData := io.write.payload.data.rotateLeft(keepSize << 3)
+          nextPendingSize := keepSize
         }
 
         when(io.req.fire) {
           io.write.ready := usedData
           pendingData := nextPendingData
           pendingSize := nextPendingSize
-          tlpLength := tlpLength - U(16)
-          when(tlpLength <= U(16)) {
-            when(writeLength === U(0)) {
-              goto(idle)
-            } otherwise {
-              // TODO: We could save a cycle here by inlining the check
-              // and directly going back to sendHeader.
-              goto(seekIovec)
-            }
+          tlpLength := tlpLength - dataLength
+          prefixLength := U(0) // Only applies to first fragment
+          when(busLen > U(16)) {
+            // Keep sending
+          } elsewhen(writeLength =/= U(0)) {
+            // Send another TLP.
+            // TODO: We could save a cycle here by inlining the check
+            // and directly going back to sendHeader.
+            goto(seekIovec)
+          } otherwise {
+            goto(idle)
           }
         }
       }
