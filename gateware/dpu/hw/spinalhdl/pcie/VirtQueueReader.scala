@@ -184,12 +184,6 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: I
     // Each iovec might require multiple requests, so we might come back here a few times before returning to idle.
     val sendRequest = new State {
       whenIsActive {
-        // TODO: Handle buffers that aren't DW-aligned!
-        // Requires more complex DW-count logic, first/last_be logic, and rotation in receive code!
-        when (entry.addr(1 downto 0) =/= U(0)) {
-          io.err := U(1)
-        }
-
         // A single read request may not extend past the end of the page, and may not exceed 512B (MRRS).
         // Additionally, of course we don't want to read past the end of the iovec.
         // TODO: Make sure the optimizer skips the higher bits here
@@ -198,11 +192,21 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: I
         // TODO: Pass in value of MRRS instead of hardcoding
         val maxLen = Mux(pageMaxLen >= U(512), U(512), pageMaxLen)
         val readLen = Mux(entry.length > maxLen, maxLen, entry.length)
+        when (readLen === U(0)) {
+          io.err := U(2)
+        }
 
         val desc = PcieRQDescriptor()
         desc.addressType := B"2'b00"
         desc.addressDW := entry.addr(63 downto 2)
-        desc.dwordCount := (readLen + U(3))(12 downto 2)  // Round up to DW
+        // We may have a partial DW at the start and/or at the end due to alignment.
+        // Therefore, to compute the total number, we
+        // a) pretend that the padding bytes at the start are part of the request
+        // b) round up to a full DW at the end
+        // c) divide by 4
+        val prefixLen = entry.addr(1 downto 0)
+        val busLen = prefixLen + readLen
+        desc.dwordCount := (busLen + U(3))(12 downto 2)
         desc.reqType := B"4'b0000"
         desc.poisoned := False
         desc.requesterFunc := U(0)
@@ -225,43 +229,20 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: I
         io.req.payload.fragment.data := desc.asBits
         io.req.payload.fragment.keep_dw := B"4'b1111"
         // Build first and last DW byte masks.
-        switch(readLen) {
-          // Assumes DW alignment, so we only get a non-1111 mask if we only read less than one DW.
-          is(U(0)) {
-            // Should not happen
-            io.err := U(2)
-            io.req.payload.fragment.user.first_be := B"4'b0000"
-          }
-          is(U(1)) {
-            io.req.payload.fragment.user.first_be := B"4'b0001"
-          }
-          is(U(2)) {
-            io.req.payload.fragment.user.first_be := B"4'b0011"
-          }
-          is(U(3)) {
-            io.req.payload.fragment.user.first_be := B"4'b0111"
-          }
-          default {
-            io.req.payload.fragment.user.first_be := B"4'b1111"
-          }
-        }
-        when (readLen > U(4)) {
-          switch(readLen(1 downto 0)) {
-            // Whole-DW read
-            is(U(0)) {
-              io.req.payload.fragment.user.last_be := B"4'b1111"
-            }
-            // Partial-DW read, skip higher bytes
-            is(U(1)) {
-              io.req.payload.fragment.user.last_be := B"4'b0001"
-            }
-            is(U(2)) {
-              io.req.payload.fragment.user.last_be := B"4'b0011"
-            }
-            is(U(3)) {
-              io.req.payload.fragment.user.last_be := B"4'b0111"
-            }
-          }
+        io.req.payload.fragment.user.first_be := readLen.mux(
+            0 -> B"4'b0000",
+            1 -> B"4'b0001",
+            2 -> B"4'b0011",
+            3 -> B"4'b0111",
+            default -> B"4'b1111"
+          ) |<< prefixLen
+        when (busLen > U(4)) {
+          io.req.payload.fragment.user.last_be := busLen(1 downto 0).mux(
+              0 -> B"4'b1111", // Read end is aligned
+              1 -> B"4'b0001",
+              2 -> B"4'b0011",
+              3 -> B"4'b0111",
+            )
         } otherwise {
           // Single-DW read
           io.req.payload.fragment.user.last_be := B"4'b0000"
@@ -289,11 +270,13 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: I
           // an address 2 bytes before an RCB, so we'd get 2 bytes followed by the rest
           // in another completion.
           val mask = io.rsp.payload.fragment.user.byte_en(15 downto 12)
-          val dataLen = U(4) - CountLeadingZeroes(mask)
+          val dataLen = CountOne(mask)
 
-          // Write the first DW to our buffer
+          // Write the first DW to our buffer.
+          // This might contain padding bytes if the read was non-aligned, so account for those.
+          val prefixLen = CountTrailingZeroes(mask)
           writeLen := dataLen.resize(5 bits)
-          writeData(31 downto 0) := io.rsp.payload.fragment.data(127 downto 96)
+          writeData(31 downto 0) := io.rsp.payload.fragment.data(127 downto 96) |>> (prefixLen << 3)
           writeEnable := True
 
           // Advance
