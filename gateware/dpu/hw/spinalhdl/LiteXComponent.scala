@@ -136,7 +136,7 @@ object QSFPVerilog extends App {
     targetDirectory = "hw/gen/synth",
     privateNamespace = true,
     genLineComments = true
-  )
+  ).addStandardMemBlackboxing(blackboxAllWhatsYouCan)
 
   val report = config.generateVerilog(addTags(QSFP()))
   val extractor = new TimingExtractorXdcCustom
