@@ -84,7 +84,7 @@ case class PcieSystem(with_drp: Boolean, with_sniffer: Boolean, with_phy: Boolea
   val io = new Bundle {
     val slot_rx = with_phy generate (in port Vec.fill(4)(DiffPair()))
     val slot_tx = with_phy generate (out port Vec.fill(4)(DiffPair()))
-    val slot_clk = in port DiffPair()
+    val slot_clk = with_phy generate (in port DiffPair())
     val slot_rst_n = in port Bool()
 
     val drp_clk = with_drp generate (in port Bool()) // 100Mhz!
@@ -166,8 +166,8 @@ case class PcieSystem(with_drp: Boolean, with_sniffer: Boolean, with_phy: Boolea
     ip.io.sys_clk := pcieClockBuffer.io.ODIV2
     ip.io.sys_clk_gt := pcieClockBuffer.io.O
   } else {
-    ip.io.sys_clk := io.slot_clk.p
-    ip.io.sys_clk_gt := io.slot_clk.p
+    ip.io.sys_clk := False
+    ip.io.sys_clk_gt := False
   }
 
   // Connect clock domains

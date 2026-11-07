@@ -9,7 +9,7 @@ import spinal.lib.fsm._
 import spinal.lib.eda.xilinx.TimingExtractorXdc
 import spinal.lib.eda.TimingExtractor
 
-case class GTYClockGen(cd_name: String) extends Component {
+case class GTYClockGen(cd_name: String, with_phy: Boolean) extends Component {
   val io = new Bundle {
     val source = in port GTYClockSource()
     val active = out port Bool()
@@ -17,17 +17,21 @@ case class GTYClockGen(cd_name: String) extends Component {
 
   val async_reset = ~(io.source.prgdiv_done && io.source.pma_done)
 
-  val bufg = BUFG_GT()
-  bufg.io.CE := True
-  bufg.io.CEMASK := False
-  bufg.io.CLR := async_reset
-  bufg.io.CLRMASK := False
-  bufg.io.DIV := 0
-  bufg.io.I := io.source.outclk
-
   val domain = ClockDomain.internal(cd_name)
-  domain.clock := bufg.io.O
   domain.reset := !io.active
+
+  if (with_phy) {
+    val bufg = BUFG_GT()
+    bufg.io.CE := True
+    bufg.io.CEMASK := False
+    bufg.io.CLR := async_reset
+    bufg.io.CLRMASK := False
+    bufg.io.DIV := 0
+    bufg.io.I := io.source.outclk
+    domain.clock := bufg.io.O
+  } else {
+    domain.clock := io.source.outclk
+  }
 
   io.active := !ResetCtrl.asyncAssertSyncDeassert(async_reset, domain)
 }

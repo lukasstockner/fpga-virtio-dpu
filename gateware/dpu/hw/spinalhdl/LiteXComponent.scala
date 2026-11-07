@@ -56,7 +56,7 @@ case class QSFP() extends Component {
   io.dma_bus.readCmd.valid := False
   io.dma_bus.readRsp.ready := True
 
-  val nicPort = new NICPort();
+  val nicPort = new NICPort(true, true, 14 bits)
   nicPort.io.qsfp_refclk <> io.qsfp_refclk
   nicPort.io.qsfp_rx <> io.qsfp_rx
   nicPort.io.qsfp_tx <> io.qsfp_tx

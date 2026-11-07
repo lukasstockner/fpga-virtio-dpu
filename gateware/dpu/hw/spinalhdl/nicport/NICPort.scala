@@ -49,15 +49,15 @@ case class NICPortDone() extends Bundle {
   val autoneg_rx = Bits(4 bits)
 }
 
-case class NICPort() extends Component {
+case class NICPort(with_phy: Boolean, with_drp: Boolean, alignmentWidth: BitCount) extends Component {
   val io = new Bundle {
     val lane_clk = in port Bool() // 100Mhz! Re-config GTY IP if changed!
 
-    val qsfp_refclk = in port DiffPair()
-    val qsfp_rx = in port Vec.fill(4)(DiffPair())
-    val qsfp_tx = out port Vec.fill(4)(DiffPair())
+    val qsfp_refclk = with_phy generate (in port DiffPair())
+    val qsfp_rx = with_phy generate (in port Vec.fill(4)(DiffPair()))
+    val qsfp_tx = with_phy generate (out port Vec.fill(4)(DiffPair()))
 
-    val drp = Vec.fill(4)(slave(bus.wishbone.Wishbone(10, 16)))
+    val drp = with_drp generate Vec.fill(4)(slave(bus.wishbone.Wishbone(10, 16)))
 
     val status = out port NICPortStatus()
     val counters = out port NICPortCounters()
@@ -68,7 +68,7 @@ case class NICPort() extends Component {
     val packets_rx = master Flow(Fragment(PacketData()))
   }
 
-  val txClockGen = GTYClockGen("tx")
+  val txClockGen = GTYClockGen("tx", with_phy)
   // NOTE: Clockgen can be shared across lanes - 802.3 specifies that all lanes
   // are on the same clock, merely with phase/skew differences (which the async
   // gearbox and alignment process take care of).
@@ -77,7 +77,7 @@ case class NICPort() extends Component {
   // TODO: Also share this clock - 802.3 specifies that all lanes
   // are on the same clock, merely with phase/skew differences (which the async
   // gearbox and alignment process take care of).
-  val rxClockGens = (0 until 4).map(i => GTYClockGen("rx_" + i))
+  val rxClockGens = (0 until 4).map(i => GTYClockGen("rx_" + i, with_phy))
   val cdRx = rxClockGens.map(_.domain)
 
   val cdLane = new ClockDomain(
@@ -89,15 +89,25 @@ case class NICPort() extends Component {
 
   val cdSys = ClockDomain.current
 
-  // Buffer incoming 156.25MHz reference clock
-  val refClockBuffer = IBUFDS_GTE4(2, 0)
-  refClockBuffer.io.I := io.qsfp_refclk.p
-  refClockBuffer.io.IB := io.qsfp_refclk.n
-  refClockBuffer.io.CEB := False
+  val qpllReset = Bool()
+  val qpllOut = QPLLOutput()
+  if (with_phy) {
+    // Buffer incoming 156.25MHz reference clock
+    val refClockBuffer = IBUFDS_GTE4(2, 0)
+    refClockBuffer.io.I := io.qsfp_refclk.p
+    refClockBuffer.io.IB := io.qsfp_refclk.n
+    refClockBuffer.io.CEB := False
 
-  // Instantiate GTY_COMMON block, containing the QPLL
-  val gtyCommon = cdLane(GTYCommon())
-  gtyCommon.io.qpll0_refclk := refClockBuffer.io.O
+    // Instantiate GTY_COMMON block, containing the QPLL
+    val gtyCommon = cdLane(GTYCommon())
+    gtyCommon.io.qpll0_refclk := refClockBuffer.io.O
+    qpllOut := gtyCommon.io.qpll0
+    gtyCommon.io.qpll0_reset := qpllReset
+  } else {
+    qpllOut.lock := True
+    qpllOut.outclk := False
+    qpllOut.outrefclk := False
+  }
 
   val autonegReg = RegNext(io.control.autoneg)
   val lanes = List("a", "b", "c", "d").zipWithIndex.map{case (ident, i) =>
@@ -107,17 +117,22 @@ case class NICPort() extends Component {
       // Generate RX clock from CDR
       rxClockGens(i).io.source := lane.io.rx_clock_source
       // Supply reference clock
-      lane.io.qpll := gtyCommon.io.qpll0
+      lane.io.qpll := qpllOut
       if (i == 0) {
         // Generate TX logic clock from lane A
         txClockGen.io.source := lane.io.tx_clock_source
         // Control QPLL from lane A's reset block
-        gtyCommon.io.qpll0_reset := lane.io.qpll_reset
+        qpllReset := lane.io.qpll_reset
       }
 
       // Hook up SerDes lanes
-      lane.io.gty_rx := io.qsfp_rx(i)
-      io.qsfp_tx(i) := lane.io.gty_tx
+      if (with_phy) {
+        lane.io.gty_rx := io.qsfp_rx(i)
+        io.qsfp_tx(i) := lane.io.gty_tx
+      } else {
+        lane.io.gty_rx.n := False
+        lane.io.gty_rx.p := False
+      }
 
       // Perform block and alignment locking on this lane
       val toggleAutoneg = Reg(Bool).toggleWhen(io.commands.autoneg_rx(i))
@@ -149,7 +164,7 @@ case class NICPort() extends Component {
         lane.io.rx_slip := Mux(doAutoneg, autoneg.io.do_slip, blockLock.io.do_slip)
 
         // Alignment marker locking
-        val markerLock = MarkerLock(16383)
+        val markerLock = MarkerLock((1 << alignmentWidth.value) - 1)
         markerLock.io.input << blockLock.io.blocks
         val aligned = markerLock.io.output.locked
 
@@ -180,13 +195,24 @@ case class NICPort() extends Component {
         }
       }
 
-      // Hook up debug ports
-      lane.io.drp <> io.drp(i)
-      lane.io.loopback := io.control.loopback
+      if (with_drp) {
+        // Hook up debug ports
+        lane.io.drp <> io.drp(i)
+        lane.io.loopback := io.control.loopback
 
-      // Hook up eye
-      lane.io.eye_poll := io.commands.eye_poll(i)
-      io.done.eye_poll(i) := lane.io.eye_poll_done
+        // Hook up eye
+        lane.io.eye_poll := io.commands.eye_poll(i)
+        io.done.eye_poll(i) := lane.io.eye_poll_done
+      } else {
+        lane.io.drp.CYC := False
+        lane.io.drp.STB := False
+        lane.io.drp.WE := False
+        lane.io.drp.ADR := U(0)
+        lane.io.drp.DAT_MOSI := B(0)
+        lane.io.loopback := False
+        lane.io.eye_poll := False
+        io.done.eye_poll(i) := False
+      }
     }
   }
 
@@ -230,7 +256,7 @@ case class NICPort() extends Component {
     transmitter.io.sendPacket := commandTransmitPacket
 
     // Scramble and insert alignment
-    val encoder = WideEncoder(14 bits)
+    val encoder = WideEncoder(alignmentWidth)
     encoder.io.input << transmitter.io.output
 
     // Split blocks across lanes
@@ -252,7 +278,7 @@ case class NICPort() extends Component {
     io.counters.block_lock_for(i) := BufferCC.withTag(lane.rx.lockedFor)
     io.counters.marker_lock_for(i) := BufferCC.withTag(lane.rx.alignedFor)
   }
-  io.status.qpll_lock := BufferCC(gtyCommon.io.qpll0.lock)
+  io.status.qpll_lock := BufferCC(qpllOut.lock)
   io.status.tx_clock := BufferCC.withTag(txClockGen.io.active)
   io.status.aligned := BufferCC.withTag(rx.aligned)
   io.status.overflow := BufferCC.withTag(rx.aligner.io.overflow)

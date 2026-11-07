@@ -1,0 +1,60 @@
+package spinalhdl
+
+import spinalhdl.pcie._
+import spinalhdl.nicport._
+
+import spinal.core._
+import spinal.core.SpinalConfig
+
+case class DUT() extends Component {
+  val io = new Bundle {
+    val lane_clk = in port Bool() // 100Mhz! Re-config GTY IP if changed!
+
+    val pcie_reset_n = in port Bool()
+
+    val status = out port Status()
+    val counters = out port NICPortCounters()
+    val control = in port Control()
+    val commands = in port Commands()
+    val done = out port Done()
+  }
+
+  val nicPort = new NICPort(false, false, 7 bits)
+  nicPort.io.lane_clk <> io.lane_clk
+  nicPort.io.status <> io.status.nic
+  nicPort.io.counters <> io.counters
+  nicPort.io.control <> io.control.nic
+  nicPort.io.commands <> io.commands.nic
+  nicPort.io.done <> io.done.nic
+
+  val pcie = new PcieSystem(false, false, false, 1 bits, 16384, 8)
+  pcie.io.slot_rst_n <> io.pcie_reset_n
+  pcie.io.status <> io.status.pcie
+  pcie.io.commands.write_address_set <> io.commands.pcie_write_address_set
+  pcie.io.control <> io.control.pcie
+
+  val packetBuffer = PacketBuffer(nicPort.cdTx, pcie.cdPcie)
+  nicPort.io.packets_rx >> packetBuffer.io.input
+
+  new ClockingArea(pcie.cdPcie) {
+    val device = VirtioNetDevice(pcie.queueBits, pcie.reassemblyPosBits)
+    device.io.msg_complete >> pcie.io.msg_complete
+    device.io.msg_queues_ready := pcie.io.msq_queues_ready
+    device.io.msg_info_req >> pcie.io.msg_info_req
+    device.io.msg_info_rsp << pcie.io.msg_info_rsp
+    device.io.msg_read_req >> pcie.io.msg_read_req
+    device.io.msg_read_rsp << pcie.io.msg_read_rsp
+    device.io.msg_write >> pcie.io.msg_write
+    device.io.packets_rx << packetBuffer.io.output
+  }
+}
+
+object FullDUT extends App {
+  val config = SpinalConfig(
+    targetDirectory = "hw/gen/sim/full",
+    privateNamespace = true,
+    genLineComments = true
+  )
+
+  config.generateVerilog(DUT())
+}
