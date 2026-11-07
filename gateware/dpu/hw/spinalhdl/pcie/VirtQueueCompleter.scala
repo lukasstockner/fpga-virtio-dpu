@@ -51,7 +51,8 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
 
   val fsm = new StateMachine {
     val entry = Reg(cmds.io.pop.payloadType)
-    val queuePtr = queuePtrs.readSync(entry.queue) // TODO: No delay issue?
+    val queuePtrReadPos = CombInit(entry.queue)
+    val queuePtr = queuePtrs.readSync(queuePtrReadPos)
     val queueSize = Reg(UInt(16 bits))
     val queueMsixVector = Reg(UInt(16 bits))
 
@@ -61,6 +62,7 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
         cmds.io.pop.ready := True
         when(cmds.io.pop.fire) {
           entry := cmds.io.pop.payload
+          queuePtrReadPos := cmds.io.pop.payload.queue // Ensure the read is ready next cycle
           io.queue_info.queue := cmds.io.pop.payload.queue
           io.queue_info.valid := True
           goto(sendHeader)
