@@ -64,6 +64,8 @@ case class NICPort() extends Component {
     val control = in port NICPortControl()
     val commands = in port NICPortCommands()
     val done = out port NICPortDone()
+
+    val packets_rx = master Flow(Fragment(PacketData()))
   }
 
   val txClockGen = GTYClockGen("tx")
@@ -205,12 +207,16 @@ case class NICPort() extends Component {
     }
 
     val resetArea = new ResetArea(!aligned, true) {
-      val decoder = WideRxDecoder()
-      //decoder.io.input << aligner.io.output
-      decoder.io.input.setIdle()
+      val descrambler = Descramble(4)
+      val decoder = BlockDecoder4()
+      val framer = BlockFramer()
+      val fcs = ReceiveFCS()
 
-      // TODO: Actually do something with the received blocks
-      decoder.io.pushBlocks.ready := True
+      aligner.io.output >> descrambler.io.input
+      descrambler.io.output >> decoder.io.input
+      decoder.io.output >> framer.io.input
+      framer.io.output >> fcs.io.input
+      fcs.io.output >> io.packets_rx
     }
     val decoder = resetArea.decoder
   }
@@ -256,8 +262,9 @@ case class NICPort() extends Component {
   // be skewed by a clock cycle, but the counters are purely diagnostic
   // so whatever.
   io.counters.aligned_for := BufferCC.withTag(rx.alignedFor)
-  io.counters.idle_blocks := BufferCC.withTag(rx.decoder.io.idleBlocks)
-  io.counters.ordered_blocks := BufferCC.withTag(rx.decoder.io.orderedBlocks)
-  io.counters.packet_blocks := BufferCC.withTag(rx.decoder.io.packetBlocks)
-  io.counters.invalid_blocks := BufferCC.withTag(rx.decoder.io.invalidBlocks)
+  // TODO: Bring back stats
+  io.counters.idle_blocks := U(0)
+  io.counters.ordered_blocks := U(0)
+  io.counters.packet_blocks := U(0)
+  io.counters.invalid_blocks := U(0)
 }

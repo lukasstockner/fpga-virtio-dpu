@@ -119,16 +119,16 @@ case class PacketStream(qws: Int) extends Bundle {
 
 case class BlockDecoder(qws: Int) extends Component {
   val io = new Bundle {
-    val input = slave Stream (Vec.fill(qws)(Block()))
-    val output = master Stream (PacketStream(qws))
+    val input = slave Flow (Vec.fill(qws)(Block()))
+    val output = master Flow (PacketStream(qws))
   }
 
   val activePacket = Reg(Bool())
 
   val descrambler = Descramble(4)
-  descrambler.io.in_data << io.input
+  descrambler.io.input << io.input
 
-  descrambler.io.out_data.map(blocks => {
+  descrambler.io.output.map(blocks => {
     val output = PacketStream(qws)
     output.data := Vec.fill(qws)(B(0))
     output.action := Vec.fill(qws)(U(0, 2 bits)) // TODO ActionIgnore
