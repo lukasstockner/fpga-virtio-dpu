@@ -14,12 +14,7 @@ case class PCIeControl() extends Bundle {
 }
 
 case class PCIeCommands() extends Bundle {
-  val eye_poll = Bits(4 bits)
   val write_address_set = Bool()
-}
-
-case class PCIeDone() extends Bundle {
-  val eye_poll = Bits(4 bits)
 }
 
 case class PCIeStatus() extends Bundle {
@@ -100,7 +95,6 @@ case class PcieSystem(with_drp: Boolean, with_sniffer: Boolean, with_phy: Boolea
     val status = out port PCIeStatus()
     val control = in port PCIeControl()
     val commands = in port PCIeCommands()
-    val done = out port PCIeDone()
 
     val msq_queues_ready = out port Bits(1 << queueBits.value bits)
     val msg_complete = slave Stream (MessageCompleteReq(queueBits))
@@ -198,11 +192,6 @@ case class PcieSystem(with_drp: Boolean, with_sniffer: Boolean, with_phy: Boolea
 
       bridge.io.poll_addr := U(0)
       bridge.io.poll_active := False
-      io.done.eye_poll(i) := False
-      // bridge.io.poll_active := io.commands.eye_poll(i)
-      // bridge.io.poll_addr := U"10'x253"
-      // // Check the eye state, pulse output if done
-      // io.done.eye_poll(i) := bridge.io.poll_valid && bridge.io.wishbone.DAT_MISO(0)
     }
     val bridge = DrpBridge(cdDrp, 10, 16)
     bridge.io.wishbone <> io.drp(4)
@@ -215,8 +204,6 @@ case class PcieSystem(with_drp: Boolean, with_sniffer: Boolean, with_phy: Boolea
     bridge.io.drprdy := ip.io.drp.rdy
     bridge.io.poll_addr := U(0)
     bridge.io.poll_active := False
-  } else {
-    io.done.eye_poll := B(0)
   }
 
   // Connect AXI-Stream
