@@ -227,10 +227,12 @@ case class PcieSystem(with_drp: Boolean, with_sniffer: Boolean, with_phy: Boolea
 
   if (with_sniffer) {
     val sniffer = PcieSniffer(cdPcie)
-    sniffer.io.cq << cqBus.asFlow
-    sniffer.io.cc << ccBus.asFlow
-    sniffer.io.rq << rqBus.asFlow
-    sniffer.io.rc << rcBus.asFlow
+    cdPcie({
+      sniffer.io.cq <-< cqBus.asFlow
+      sniffer.io.cc <-< ccBus.asFlow
+      sniffer.io.rq <-< rqBus.asFlow
+      sniffer.io.rc <-< rcBus.asFlow
+    })
     sniffer.io.dmaBus >> io.dmaBus
     io.status.write_address := sniffer.io.writeAddress
     io.status.sniffer_overflow := sniffer.io.overflow
@@ -269,8 +271,8 @@ case class PcieSystem(with_drp: Boolean, with_sniffer: Boolean, with_phy: Boolea
     bar.io.bus <> config.io.bus
 
     val queues = VirtioQueueHandler(queueBits, reassemblyBytes, descPerMessage)
-    queues.io.req >> rqBus
-    queues.io.rsp << rcBus
+    queues.io.req >-> rqBus
+    queues.io.rsp <-< rcBus
     queues.io.msix_req << config.io.req
     queues.io.msix_trigger >> config.io.msix_trigger
 
