@@ -115,11 +115,17 @@ async def send_packets(dut):
 @cocotb.test()
 async def test(dut):
     Clock(dut.clk, 10, 'ns').start()
+    Clock(dut.output_clk, 7, 'ns').start()
+
     # Reset
     await FallingEdge(dut.clk)
     dut.reset.value = 1
+    dut.output_reset.value = 1
+    await FallingEdge(dut.clk)
+    await FallingEdge(dut.clk)
     await FallingEdge(dut.clk)
     dut.reset.value = 0
+    dut.output_reset.value = 0
 
     cocotb.start_soon(send_packets(dut))
 
@@ -130,8 +136,10 @@ async def test(dut):
     length = 0
     n = 0
     while True:
-        await FallingEdge(dut.clk)
-        if dut.io_output_valid.value:
+        await FallingEdge(dut.output_clk)
+        # No stalls in the middle of a packet!
+        assert not dut.io_output_ready.value or isFirst or dut.io_output_valid.value
+        if dut.io_output_ready.value and dut.io_output_valid.value:
             if isFirst:
                 expectedLength = dut.io_output_payload_fragment_length.value.to_unsigned()
                 # Skip padding
@@ -153,6 +161,9 @@ async def test(dut):
                 isFirst = True
             else:
                 isFirst = False
+            dut.io_output_ready.value = False
+        if random.random() < 0.95:
+            dut.io_output_ready.value = True
 
         if n % 1000 == 0:
             print(n)

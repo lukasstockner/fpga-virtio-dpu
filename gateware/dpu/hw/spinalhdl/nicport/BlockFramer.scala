@@ -221,13 +221,17 @@ case class BlockFramer() extends Component {
 case class BlockFramerDUT() extends Component {
   val io = new Bundle {
     val input = slave Flow (Vec.fill(4)(Block()))
-    val output = master Flow(Fragment(PacketData()))
+    val output = master Stream(Fragment(PacketData()))
   }
   val decoder = BlockDecoder4()
   decoder.io.input << io.input
   val framer = BlockFramer()
   framer.io.input << decoder.io.output
-  framer.io.output >> io.output
+
+  val popCd = ClockDomain.external("output")
+  val buffer = PacketBuffer(ClockDomain.current, this.popCd)
+  buffer.io.input << framer.io.output
+  buffer.io.output >> io.output
 }
 
 object BlockFramerVerilog extends App {
