@@ -247,28 +247,33 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
           }
 
           io.queue_info.valid := True
-          when (io.queue_info.ready) {
-            queueAddr := io.queue_info.data.desc
-            queueSize := io.queue_info.data.size
+          goto(queryInfo)
+        }
+      }
+    }
+    val queryInfo = new State {
+      whenIsActive {
+        when (io.queue_info.ready) {
+          queueAddr := io.queue_info.data.desc
+          queueSize := io.queue_info.data.size
 
-            when (!inChain) {
-              // Allocate a write slot.
-              // We can only be here if at least one slot was free, so if 0 isn't, 1 must be.
-              messageSlot := Mux(!slots(pollQueue)(0).ready, U(0), U(1))
-              // Initialize slot.
-              newMessage.numWriteIovecs := U(0)
-              newMessage.ready.assignDontCare()
-              newMessage.readReady := True  // Starts as True, in case we never read anything
-              newMessage.hasReadSlot := False
-              newMessage.readSlot.assignDontCare()
-              newMessage.numDesc := U(0)
-              newMessage.readLen := U(0)
-              newMessage.writeLen := U(0)
-              newMessage.id.assignDontCare()
-            }
-
-            goto(sendRequest)
+          when (!inChain) {
+            // Allocate a write slot.
+            // We can only be here if at least one slot was free, so if 0 isn't, 1 must be.
+            messageSlot := Mux(!slots(pollQueue)(0).ready, U(0), U(1))
+            // Initialize slot.
+            newMessage.numWriteIovecs := U(0)
+            newMessage.ready.assignDontCare()
+            newMessage.readReady := True  // Starts as True, in case we never read anything
+            newMessage.hasReadSlot := False
+            newMessage.readSlot.assignDontCare()
+            newMessage.numDesc := U(0)
+            newMessage.readLen := U(0)
+            newMessage.writeLen := U(0)
+            newMessage.id.assignDontCare()
           }
+
+          goto(sendRequest)
         }
       }
     }
