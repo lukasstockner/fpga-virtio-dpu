@@ -136,7 +136,7 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
   // Currently, we make space for full messages per queue.
   val slots = Vec.fill(numQueues)(Vec.fill(2)(Reg(MessageSlotEntry(descPerMessage, reassemblyPosBits)).initZero()))
   val slotFree = slots.map(_.map(!_.ready).orR).asBits
-  val readySlot = slots.map(slots => Mux(slots(0).ready, U(0), U(1)))
+  val readySlot = slots.map(slots => Mux(slots(0).ready && slots(0).readReady, U(0), U(1)))
   io.queue_ready := slots.map(_.map(slot => slot.ready && slot.readReady).orR).asBits
 
   // Whether VQs should be polled depends on:
