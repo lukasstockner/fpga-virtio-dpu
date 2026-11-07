@@ -41,7 +41,7 @@ case class VirtioNetDevice(queueBits: BitCount, reassemblyPosBits: BitCount) ext
     val packetLen = Reg(UInt(14 bits))
     val init: State = new State with EntryPoint {
       whenIsActive {
-        when (io.msg_queues_ready(0)) {
+        when (io.msg_queues_ready(0) && io.packets_rx.valid) {
           io.msg_info_req.push(U(0))
           when(io.msg_info_rsp.fire) {
             info := io.msg_info_rsp.payload
@@ -58,23 +58,23 @@ case class VirtioNetDevice(queueBits: BitCount, reassemblyPosBits: BitCount) ext
     }
     val headerRx = new State {
       whenIsActive {
-        when (io.packets_rx.valid) {
-          packetLen := io.packets_rx.payload.fragment.length
-          io.msg_write.payload.fragment.queue := 0
-          io.msg_write.payload.fragment.slot := info.messageSlot
-          io.msg_write.payload.fragment.pos := U(0)
-          io.msg_write.payload.fragment.length := U(12)
-          io.msg_write.payload.fragment.data := B"128'x000100000000000000000000" // num_buffers=1, others=0
-          io.msg_write.payload.last := True
-          io.msg_write.valid := True
-          when (io.msg_write.lastFire) {
-            goto(rxDataL)
-          }
+        // io.packets_rx.valid was checked before, sender can't take it back
+        packetLen := io.packets_rx.payload.fragment.length
+        io.msg_write.payload.fragment.queue := 0
+        io.msg_write.payload.fragment.slot := info.messageSlot
+        io.msg_write.payload.fragment.pos := U(0)
+        io.msg_write.payload.fragment.length := U(12)
+        io.msg_write.payload.fragment.data := B"128'x000100000000000000000000" // num_buffers=1, others=0
+        io.msg_write.payload.last := True
+        io.msg_write.valid := True
+        when (io.msg_write.lastFire) {
+          goto(rxDataL)
         }
       }
     }
     val rxDataL: State = new State {
       whenIsActive {
+        // TODO: io.packets_rx.valid must remain asserted, check that it is
         io.msg_write.payload.fragment.queue := 0
         io.msg_write.payload.fragment.slot := info.messageSlot
         io.msg_write.payload.fragment.pos := U(12)
@@ -100,6 +100,7 @@ case class VirtioNetDevice(queueBits: BitCount, reassemblyPosBits: BitCount) ext
     }
     val rxDataH = new State {
       whenIsActive {
+        // TODO: io.packets_rx.valid must remain asserted, check that it is
         io.msg_write.payload.fragment.queue := 0
         io.msg_write.payload.fragment.slot := info.messageSlot
         io.msg_write.payload.fragment.pos := U(12)
