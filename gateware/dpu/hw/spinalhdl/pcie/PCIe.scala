@@ -15,7 +15,6 @@ case class PCIeControl() extends Bundle {
 
 case class PCIeCommands() extends Bundle {
   val eye_poll = Bits(4 bits)
-  val cfg_space_pop = Bool()
   val write_address_set = Bool()
 }
 
@@ -76,9 +75,6 @@ case class PCIeStatus() extends Bundle {
   val cfg_vf_flr_in_process = Bits(2 bits)
   val cfg_interrupt_msix_vf_enable = Bits(2 bits)
   val cfg_interrupt_msix_vf_mask = Bits(2 bits)
-
-  val cfg_space_read = UInt(10 bits)
-  val cfg_space_valid = Bool()
 
   val write_address = UInt(32 bits)
 
@@ -245,14 +241,6 @@ case class PcieSystem(with_drp: Boolean, with_sniffer: Boolean, with_phy: Boolea
     io.status.write_address := U(0)
     io.status.sniffer_overflow := False
   }
-
-  // Ext space
-  val extSpaceReads = StreamFifoCC(UInt(10 bits), 1024, cdPcie, this.clockDomain)
-  extSpaceReads.io.push.payload := ip.io.cfg_ext.register_number.asUInt
-  extSpaceReads.io.push.valid := ip.io.cfg_ext.read_received
-  io.status.cfg_space_read := extSpaceReads.io.pop.payload
-  io.status.cfg_space_valid := extSpaceReads.io.pop.valid
-  extSpaceReads.io.pop.ready := io.commands.cfg_space_pop
 
   // Config space
   val config = new ClockingArea(cdPcie) {
