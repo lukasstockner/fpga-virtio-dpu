@@ -77,9 +77,12 @@ case class QSFP() extends Component {
   pcie.io.commands.write_address_set <> io.commands.pcie_write_address_set
   pcie.io.dmaBus >> io.dma_bus
   pcie.io.control <> io.control.pcie
+
+  val packetBuffer = PacketBuffer(nicPort.cdTx, pcie.cdPcie)
+  nicPort.io.packets_rx >> packetBuffer.io.input
+
   new ClockingArea(pcie.cdPcie) {
-    // Serve TX queue, block RX
-    val device = BlackHoleDevice(pcie.queueBits, pcie.reassemblyPosBits, 1)
+    val device = VirtioNetDevice(pcie.queueBits, pcie.reassemblyPosBits)
     device.io.msg_complete >> pcie.io.msg_complete
     device.io.msg_queues_ready := pcie.io.msq_queues_ready
     device.io.msg_info_req >> pcie.io.msg_info_req
@@ -87,6 +90,7 @@ case class QSFP() extends Component {
     device.io.msg_read_req >> pcie.io.msg_read_req
     device.io.msg_read_rsp << pcie.io.msg_read_rsp
     device.io.msg_write >> pcie.io.msg_write
+    device.io.packets_rx << packetBuffer.io.output
   }
 
   // Mux DRP bus
