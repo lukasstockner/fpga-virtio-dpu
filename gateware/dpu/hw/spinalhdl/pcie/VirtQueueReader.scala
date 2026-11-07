@@ -186,13 +186,12 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: I
       whenIsActive {
         // A single read request may not extend past the end of the page, and may not exceed 512B (MRRS).
         // Additionally, of course we don't want to read past the end of the iovec.
-        // TODO: Make sure the optimizer skips the higher bits here
-        val pageEnd = (entry.addr + U"13'x1000") & U"64'xFFFFFFFFFFFFF000"
-        val pageMaxLen = (pageEnd - entry.addr).resize(32 bits)
+        val addrInPage = entry.addr(11 downto 0)
+        val pageMaxLen = U"13'x1000" - addrInPage
         // TODO: Pass in value of MRRS instead of hardcoding
-        val maxLen = Mux(pageMaxLen >= U(512), U(512), pageMaxLen)
-        val readLen = Mux(entry.length > maxLen, maxLen, entry.length)
-        when (readLen === U(0)) {
+        val mrrs = U(512)
+        val readLength = pageMaxLen.min(mrrs).min(entry.length).resize(13 bits)
+        when (readLength === U(0)) {
           io.err := U(2)
         }
 
@@ -205,7 +204,7 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: I
         // b) round up to a full DW at the end
         // c) divide by 4
         val prefixLen = entry.addr(1 downto 0)
-        val busLen = prefixLen + readLen
+        val busLen = prefixLen + readLength
         desc.dwordCount := (busLen + U(3))(12 downto 2)
         desc.reqType := B"4'b0000"
         desc.poisoned := False
@@ -229,7 +228,7 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: I
         io.req.payload.fragment.data := desc.asBits
         io.req.payload.fragment.keep_dw := B"4'b1111"
         // Build first and last DW byte masks.
-        io.req.payload.fragment.user.first_be := readLen.mux(
+        io.req.payload.fragment.user.first_be := readLength.mux(
             0 -> B"4'b0000",
             1 -> B"4'b0001",
             2 -> B"4'b0011",

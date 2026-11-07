@@ -123,14 +123,14 @@ case class VirtioQueueWriter(queueBits: BitCount, descPerMessage: Int) extends C
           goto(sendHeader)
           // A single write request may not extend past the end of the page, and may not exceed MPS.
           // Additionally, of course we don't want to write past the end of the iovec.
-          // TODO: Make sure the optimizer skips the higher bits here
           val targetAddr = iovecAddr + writePos
-          val pageEnd = (targetAddr + U"13'x1000") & U"64'xFFFFFFFFFFFFF000"
-          val pageMaxLen = (pageEnd - targetAddr).resize(32 bits)
+          val addrInPage = targetAddr(11 downto 0)
+          val pageMaxLen = U"13'x1000" - addrInPage
           // Write length is minimum of pageMaxLen, iovecLength, writeLength and MPS
           // TODO: Pass in value of MPS instead of hardcoding
-          // TODO: MPS clamp should include padding at start?
-          tlpLength := pageMaxLen.min(U(128)).min(iovecLength.min(writeLength)).resized
+          // MPS (probably?) also includes padding bytes at the start, so account for those.
+          val mps = U(128) - targetAddr(1 downto 0)
+          tlpLength := pageMaxLen.min(mps).min(iovecLength.min(writeLength)).resized
         } otherwise {
           // Seek to the next iovec.
           writePos := writePos - iovecLength
