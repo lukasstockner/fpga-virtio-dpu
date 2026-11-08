@@ -10,31 +10,6 @@ import spinal.lib.fsm.StateMachine
 import spinal.lib.fsm.State
 import spinal.lib.fsm.EntryPoint
 
-case class QueueQueryChannel[T <: Data](queueBits: BitCount, dataType: HardType[T]) extends Bundle with IMasterSlave {
-  val queue = UInt(queueBits)
-  val valid = Bool()
-  val ready = Bool()
-  val data = dataType()
-
-  def asMaster(): Unit = {
-    out(queue, valid)
-    in(data, ready)
-  }
-
-  def <>(that: QueueQueryChannel[T]): Unit = {
-    this.valid <> that.valid
-    this.queue <> that.queue
-    this.ready <> that.ready
-    this.data <> that.data
-  }
-
-  def setIdle(): this.type = {
-    this.valid := False
-    this.queue.assignDontCare()
-    this
-  }
-}
-
 case class VirtioQueueInfo() extends Bundle {
   val size = UInt(16 bits)
   val msix_vector = UInt(16 bits)
@@ -43,21 +18,42 @@ case class VirtioQueueInfo() extends Bundle {
   val device = UInt(64 bits)
 }
 
-// TODO: Generalize
-case class QueueQueryMultiplex[T <: Data](queueBits: BitCount, dataType: HardType[T]) extends Component {
+case class QueueQueryMultiplex[Q <: Data, R <: Data](reqType: HardType[Q], rspType: HardType[R], count: Int) extends Component {
   val io = new Bundle {
-    val joined = master(QueueQueryChannel(queueBits, dataType))
-    val a = slave(QueueQueryChannel(queueBits, dataType))
-    val b = slave(QueueQueryChannel(queueBits, dataType))
+    val req = master Stream reqType
+    val rsp = slave Flow rspType
+    val reqs = Vec.fill(count)(slave Stream reqType)
+    val rsps = Vec.fill(count)(master Flow rspType)
   }
+  io.req.setIdle()
 
-  io.joined.queue := Mux(io.a.valid, io.a.queue, io.b.queue)
-  io.joined.valid := io.a.valid | io.b.valid
-  val lastSource = RegNextWhen(io.a.valid, io.a.valid | io.b.valid)
-  io.a.ready := lastSource & io.joined.ready
-  io.b.ready := !lastSource & io.joined.ready
-  io.a.data := io.joined.data
-  io.b.data := io.joined.data
+  val inFlight = Reg(Bool) init False
+  val source = Reg(UInt(BigInt(count - 1).bitLength bits))
+  val blocked = inFlight && !io.rsp.valid
+  for ((rsp, i) <- io.rsps.zipWithIndex) {
+    rsp.valid := io.rsp.valid && source === U(i)
+    rsp.payload := io.rsp.payload
+  }
+  inFlight.clearWhen(io.rsp.fire)
+
+  var ready = io.req.ready && !blocked
+  for ((req, i) <- io.reqs.zipWithIndex) {
+    req.ready := ready
+    when (req.fire) {
+      source := U(i)
+      io.req.payload := req.payload
+      io.req.valid := True
+    }
+    ready = ready && !req.fire
+  }
+  inFlight.setWhen(io.req.fire)
+
+  def connect(inputs: Seq[(Stream[Q], Flow[R])]) = {
+    for (((req, rsp), i) <- inputs.zipWithIndex) {
+      io.reqs(i) << req
+      io.rsps(i) >> rsp
+    }
+  }
 }
 
 case class VirtioConfigCommon(queueBits: BitCount, numQueues: Int) extends Component {
@@ -65,7 +61,8 @@ case class VirtioConfigCommon(queueBits: BitCount, numQueues: Int) extends Compo
     // 64B -> 16 DW -> 4 bit address
     val bus = slave(new Wishbone(WishboneConfig(4, 32, selWidth = 4)))
 
-    val queue_info = slave(QueueQueryChannel(queueBits, VirtioQueueInfo()))
+    val queue_info_req = slave Stream (UInt(queueBits))
+    val queue_info_rsp = master Flow (VirtioQueueInfo())
     val queue_enable = out Bits(numQueues bits)
   }
 
@@ -129,12 +126,14 @@ case class VirtioConfigCommon(queueBits: BitCount, numQueues: Int) extends Compo
 
   // Provide queue info to other modules
   io.queue_enable := queue_enable
-  io.queue_info.ready := RegNext(io.queue_info.valid)
-  io.queue_info.data.size := queue_size.readSync(io.queue_info.queue)
-  io.queue_info.data.msix_vector := queue_msix_vector.readSync(io.queue_info.queue)
-  io.queue_info.data.desc := (queue_desc_hi.readSync(io.queue_info.queue) ## queue_desc_lo.readSync(io.queue_info.queue)).asUInt
-  io.queue_info.data.driver := (queue_driver_hi.readSync(io.queue_info.queue) ## queue_driver_lo.readSync(io.queue_info.queue)).asUInt
-  io.queue_info.data.device := (queue_device_hi.readSync(io.queue_info.queue) ## queue_device_lo.readSync(io.queue_info.queue)).asUInt
+  io.queue_info_req.ready := True
+  io.queue_info_rsp.valid := RegNext(io.queue_info_req.valid)
+  val req_queue = io.queue_info_req.payload
+  io.queue_info_rsp.payload.size := queue_size.readSync(req_queue)
+  io.queue_info_rsp.payload.msix_vector := queue_msix_vector.readSync(req_queue)
+  io.queue_info_rsp.payload.desc := (queue_desc_hi.readSync(req_queue) ## queue_desc_lo.readSync(req_queue)).asUInt
+  io.queue_info_rsp.payload.driver := (queue_driver_hi.readSync(req_queue) ## queue_driver_lo.readSync(req_queue)).asUInt
+  io.queue_info_rsp.payload.device := (queue_device_hi.readSync(req_queue) ## queue_device_lo.readSync(req_queue)).asUInt
 
   io.bus.DAT_MISO := B(0)
   io.bus.ACK := False
@@ -461,7 +460,9 @@ case class VirtioConfig(queueBits: BitCount, numQueues: Int) extends Component {
   val io = new Bundle {
     val bus = slave(new Wishbone(WishboneConfig(20, 32, selWidth = 4)))
 
-    val queue_info = slave(QueueQueryChannel(queueBits, VirtioQueueInfo()))
+    val queue_info_req = slave Stream (UInt(queueBits))
+    val queue_info_rsp = master Flow (VirtioQueueInfo())
+
     val queue_enable = out Bits(numQueues bits)
 
     val queue_kick = master Flow(UInt(queueBits))
@@ -491,7 +492,8 @@ case class VirtioConfig(queueBits: BitCount, numQueues: Int) extends Component {
   val device = VirtioConfigDeviceNet()
   val msiX = VirtioMsiX()
 
-  io.queue_info <> common.io.queue_info
+  io.queue_info_req >> common.io.queue_info_req
+  io.queue_info_rsp << common.io.queue_info_rsp
   io.queue_enable := common.io.queue_enable
 
   io.queue_kick << notify_.io.queue_kick

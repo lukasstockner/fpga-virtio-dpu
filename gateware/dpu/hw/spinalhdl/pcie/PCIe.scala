@@ -263,7 +263,8 @@ case class PcieSystem(with_drp: Boolean, with_sniffer: Boolean, with_phy: Boolea
     queues.io.msix_req << config.io.req
     queues.io.msix_trigger >> config.io.msix_trigger
 
-    queues.io.queue_info <> config.io.queue_info
+    queues.io.queue_info_req >> config.io.queue_info_req
+    queues.io.queue_info_rsp << config.io.queue_info_rsp
     queues.io.queue_enable := config.io.queue_enable
 
     queues.io.queue_kick << config.io.queue_kick

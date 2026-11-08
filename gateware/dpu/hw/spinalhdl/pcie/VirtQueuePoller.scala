@@ -82,7 +82,8 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
     // Indicates which queues are enabled
     val queue_enable = in Bits(numQueues bits)
     // Channel to request info about a particular queue
-    val queue_info = master(QueueQueryChannel(queueBits, VirtioQueueInfo()))
+    val queue_info_req = master Stream (UInt(queueBits))
+    val queue_info_rsp = slave Flow (VirtioQueueInfo())
     // Signal to process the VQ with the given ID
     val queue_kick = slave Flow(UInt(queueBits))
 
@@ -114,7 +115,7 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
   val wrapCounter = Reg(Bits(numQueues bits))
   wrapCounter.init(wrapCounter.getAllTrue)
 
-  io.queue_info.setIdle()
+  io.queue_info_req.setIdle()
   io.fetch_req.setIdle()
   io.next_read_slot.setBlocked()
   io.write_iovecs.setIdle()
@@ -232,7 +233,7 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
     // Entry point state: Check if we have a chain to poll, and if yes, fetch its descriptor region address.
     val poll = new State with EntryPoint {
       whenIsActive {
-        when (doPoll.orR) {
+        when (doPoll.orR && io.queue_info_req.ready) {
           val index = OHToUInt(OHMasking.first(doPoll))
           when (inChain) {
             // Don't change queue in the middle of a chain.
@@ -240,22 +241,22 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
             when (index =/= pollQueue) {
               io.err := U(14)
             }
-            io.queue_info.queue := pollQueue
+            io.queue_info_req.payload := pollQueue
           } otherwise {
             pollQueue := index
-            io.queue_info.queue := index
+            io.queue_info_req.payload := index
           }
 
-          io.queue_info.valid := True
+          io.queue_info_req.valid := True
           goto(queryInfo)
         }
       }
     }
     val queryInfo = new State {
       whenIsActive {
-        when (io.queue_info.ready) {
-          queueAddr := io.queue_info.data.desc
-          queueSize := io.queue_info.data.size
+        when (io.queue_info_rsp.valid) {
+          queueAddr := io.queue_info_rsp.payload.desc
+          queueSize := io.queue_info_rsp.payload.size
 
           when (!inChain) {
             // Allocate a write slot.

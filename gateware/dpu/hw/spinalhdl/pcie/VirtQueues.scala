@@ -103,8 +103,8 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
   val reassemblyPosBits = BigInt(reassemblyBytes).bitLength bits
   val numQueues = 1 << queueBits.value
   val io = new Bundle {
-    val queue_info = master(QueueQueryChannel(queueBits, VirtioQueueInfo()))
-    val queue_desc = master(QueueQueryChannel(queueBits, UInt(64 bits)))
+    val queue_info_req = master Stream (UInt(queueBits))
+    val queue_info_rsp = slave Flow (VirtioQueueInfo())
     val queue_enable = in Bits(numQueues bits)
 
     val req = master Stream (Fragment(TLP(TLP_RQ_User())))
@@ -136,13 +136,9 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
     val readerErr = out port UInt(8 bits)
   }
 
-  val queue_info_multiplexer = QueueQueryMultiplex(queueBits, VirtioQueueInfo())
-  queue_info_multiplexer.io.joined <> io.queue_info
-
   // FSM for polling queues, reading descriptors and filling read/write iovec buffers.
   val poller = VirtioQueuePoller(queueBits, reassemblyPosBits, descPerMessage)
   poller.io.err <> io.pollerErr
-  poller.io.queue_info <> queue_info_multiplexer.io.a
   poller.io.queue_enable <> io.queue_enable
   poller.io.queue_kick << io.queue_kick
   poller.io.queue_ready <> io.queue_ready
@@ -168,8 +164,13 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
   // FSM for marking descriptors as used.
   val completer = VirtioQueueCompleter(queueBits)
   completer.io.cmds << io.queue_complete.map(_.toCompleter())
-  completer.io.queue_info <> queue_info_multiplexer.io.b
   completer.io.msix_trigger >> io.msix_trigger
+
+  // Multiplex queue info requests
+  val queue_info_multiplexer = QueueQueryMultiplex(UInt(queueBits), VirtioQueueInfo(), 2)
+  queue_info_multiplexer.io.req >> io.queue_info_req
+  queue_info_multiplexer.io.rsp << io.queue_info_rsp
+  queue_info_multiplexer.connect(List((poller.io.queue_info_req, poller.io.queue_info_rsp), (completer.io.queue_info_req, completer.io.queue_info_rsp)))
 
   // Multiplex RQ TLPs in priority order.
   StreamArbiterFactory.lowerFirst.fragmentLock.onArgs(io.msix_req, poller.io.req, completer.io.req, reader.io.req, writer.io.req) >> io.req

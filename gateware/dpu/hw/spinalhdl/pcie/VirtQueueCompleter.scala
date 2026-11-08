@@ -29,7 +29,8 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
 
     val msix_trigger = master Flow(UInt(2 bits))
 
-    val queue_info = master(QueueQueryChannel(queueBits, VirtioQueueInfo()))
+    val queue_info_req = master Stream (UInt(queueBits))
+    val queue_info_rsp = slave Flow (VirtioQueueInfo())
   }
 
   val wrapCounter = Reg(Bits(numQueues bits))
@@ -41,7 +42,7 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
 
   io.req.setIdle()
   io.rsp.setBlocked()
-  io.queue_info.setIdle()
+  io.queue_info_req.setIdle()
   io.msix_trigger.setIdle()
 
   // Queue for completion requests.
@@ -53,37 +54,34 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
     val entry = Reg(cmds.io.pop.payloadType)
     val queuePtrReadPos = CombInit(entry.queue)
     val queuePtr = queuePtrs.readSync(queuePtrReadPos)
-    val queueSize = Reg(UInt(16 bits))
-    val queueMsixVector = Reg(UInt(16 bits))
+    val queueInfo = Reg(VirtioQueueInfo())
 
     // Entry point state: Wait for an iovec in the queue.
     val idle = new State with EntryPoint {
       whenIsActive {
-        cmds.io.pop.ready := True
+        cmds.io.pop.ready := io.queue_info_req.ready
         when(cmds.io.pop.fire) {
           entry := cmds.io.pop.payload
           queuePtrReadPos := cmds.io.pop.payload.queue // Ensure the read is ready next cycle
-          io.queue_info.queue := cmds.io.pop.payload.queue
-          io.queue_info.valid := True
+          io.queue_info_req.payload := cmds.io.pop.payload.queue
+          io.queue_info_req.valid := True
           goto(sendHeader)
         }
       }
     }
     // Send the first fragment of the DMA write (contains the header).
+    val queueInfoValid = Reg(Bool) init False clearWhen io.queue_info_req.fire setWhen io.queue_info_rsp.fire
     val sendHeader = new State {
       whenIsActive {
-        // Read the queue info.
-        // Only set the TLP fragment as valid once it is ready.
-        // Ideally, this should immediately be the case as we already start the request in the idle state.
-        io.queue_info.queue := entry.queue
-        io.queue_info.valid := True
-
-        queueSize := io.queue_info.data.size
-        queueMsixVector := io.queue_info.data.msix_vector
+        val info = CombInit(queueInfo)
+        when (io.queue_info_rsp.valid) {
+          queueInfo := io.queue_info_rsp.payload
+          info := io.queue_info_rsp.payload
+        }
 
         val desc = PcieRQDescriptor()
         desc.addressType := B"2'b00"
-        desc.addressDW := io.queue_info.data.desc(63 downto 2) + (queuePtr << 2)
+        desc.addressDW := info.desc(63 downto 2) + (queuePtr << 2)
         desc.dwordCount := U(4)
         desc.reqType := B"4'b0001"
         desc.poisoned := False
@@ -105,7 +103,7 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
         desc.attrs.relaxedOrdering := False
         desc.forceECRC := False
 
-        io.req.valid := io.queue_info.ready
+        io.req.valid := queueInfoValid || io.queue_info_rsp.fire
         io.req.payload.last := False
         io.req.payload.fragment.data := desc.asBits
         io.req.payload.fragment.keep_dw := B"4'b1111"
@@ -143,8 +141,8 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
         when(io.req.fire) {
           val nextPtr = queuePtr +^ entry.numDesc
           val nextPtrWrap = CombInit(nextPtr)
-          when(nextPtr >= queueSize) {
-            nextPtrWrap := nextPtr - queueSize
+          when(nextPtr >= queueInfo.size) {
+            nextPtrWrap := nextPtr - queueInfo.size
             wrapCounter(entry.queue) := ~wrapCounter(entry.queue)
           }
           queuePtrs.write(
@@ -152,11 +150,11 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
             nextPtrWrap.resize(16 bits),
             ConditionalContext.isTrue()
           )
-          when (queueMsixVector === U"16'xffff") {
+          when (queueInfo.msix_vector === U"16'xffff") {
             goto(idle)
           } otherwise {
             // TODO: Check if device has suppressed notifications (not mandatory, would require a DMA read)
-            io.msix_trigger.payload := queueMsixVector.resized
+            io.msix_trigger.payload := queueInfo.msix_vector.resized
             io.msix_trigger.valid := True
             goto(idle)
           }
