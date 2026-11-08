@@ -9,10 +9,6 @@ import itertools
 import zlib
 
 def prbs31(seed):
-    v = 1
-    while True:
-        yield v
-        v = (v + 1) & 0xFF
     code = seed
     while True:
         for i in range(32):
