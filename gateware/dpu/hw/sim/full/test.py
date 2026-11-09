@@ -8,6 +8,7 @@ import cocotb
 import cocotb.types
 from cocotb.triggers import FallingEdge, RisingEdge, Timer, with_timeout, Lock, Event
 from cocotb.clock import Clock
+from cocotb.queue import Queue
 from fractions import Fraction
 
 from cocotbext.axi import AxiStreamBus, AddressSpace, MemoryRegion, Pool
@@ -21,6 +22,17 @@ from cocotbext.pcie.xilinx.us import UltraScalePlusPcieDevice, UltraScalePlusPci
 log = logging.getLogger("test")
 logging.getLogger("cocotb.ip").setLevel(logging.WARN)
 logging.getLogger("cocotb.pcie.RootComplex").setLevel(logging.WARN)
+
+def prbs31(seed):
+    code = seed
+    while True:
+        for i in range(32):
+            next_bit = ~((code>>30) ^ (code>>27))&0x01
+            code = ((code<<1) | next_bit) & 0xFFFFFFFF
+        yield code & 0xff
+        yield (code >> 8) & 0xff
+        yield (code >> 16) & 0xff
+        yield (code >> 24) & 0xff
 
 class VendorCap(PciCap):
     def __init__(self, *args, **kwargs):
@@ -65,54 +77,6 @@ class MappedRegion:
     async def write(self, address, data):
         assert address + len(data) <= self.length
         await self.window.write(address + self.offset, data)
-
-class Message:
-    def __init__(self, pool: Pool, readLen: list[int], writeLen: list[int], id: int, wrap: bool, readOfs: int = 0, writeOfs: int = 0) -> None:
-        # Remember info for completion check
-        self.id = id
-        self.wrap = wrap
-        self.writeLen = sum(writeLen)
-
-        self.readMem = pool.alloc_region((sum(readLen) + 0xfff) & ~0xfff + readOfs) if readLen else None
-        self.writeMem = pool.alloc_region((sum(writeLen) + 0xfff) & ~0xfff + writeOfs) if writeLen else None
-        self.descs = []
-        readPos = readOfs
-        writePos = writeOfs
-        for length in readLen:
-            self.descs.append(bytearray(self.readMem.get_absolute_address(readPos).to_bytes(8, 'little') + length.to_bytes(4, 'little') + id.to_bytes(2, 'little') + b'\x01\x00'))
-            readPos += length
-        for length in writeLen:
-            self.descs.append(bytearray(self.writeMem.get_absolute_address(writePos).to_bytes(8, 'little') + length.to_bytes(4, 'little') + id.to_bytes(2, 'little') + b'\x03\x00'))
-            writePos += length
-        
-        # Clear NEXT in last descriptor
-        self.descs[-1][14] = self.descs[-1][14] & 0xfe
-        # Set descriptor as available
-        for i in range(len(self.descs)):
-            self.descs[i][15 if wrap else 14] |= 0x80
-
-    async def push(self, mem: MemoryRegion, offset: int) -> int:
-        # Remember info for completion check
-        self.desc_mem = mem
-        self.offset = offset
-
-        read = f"{self.readMem.get_absolute_address(0):016x}" if self.readMem else None
-        write = f"{self.writeMem.get_absolute_address(0):016x}" if self.writeMem else None
-        print(f"Pushing descriptor to {offset:02x}, read buf is at {read}, write buf is at {write}")
-        for desc in self.descs:
-            await mem.write(offset, desc)
-            offset += 0x10
-        return offset
-
-    async def checkCompletion(self):
-        desc = await self.desc_mem.read(self.offset, 0x10)
-        print(desc.hex())
-        flags = bytearray(b'\x00\x00' if self.wrap else b'\x80\x80')
-        if self.writeMem:
-            flags[0] |= 0x2
-        assert desc[8:12] == self.writeLen.to_bytes(4, 'little')
-        assert desc[12:14] == self.id.to_bytes(2, 'little')
-        assert desc[14:16] == flags
 
 async def setupPCIe(dut):
     ip = dut.pcie_1.ip
@@ -547,7 +511,110 @@ class Descriptor:
         return self.avail == driver_wrap and self.used == driver_wrap
 
 
-async def driveTx(queue_size: int, desc_mem: MemoryRegion, pool: Pool, notify: MappedRegion, notify_lock: Lock, msix: MsiVector):
+class VirtQueue:
+    def __init__(self, id: int, size: int, desc_mem: MemoryRegion, notify: MappedRegion, notify_lock: Lock, msix: MsiVector):
+        self.id = id
+        self.size = size
+        self.desc_mem = desc_mem
+        self.notify = notify
+        self.notify_lock = notify_lock
+        self.msix = msix
+
+        self.next_avail = 0
+        self.next_used = 0
+        self.driver_wrap = True
+        self.device_wrap = True
+        self.free_descriptors = size
+
+        self.pending_notify = False
+        self.inflight: dict[int, list[tuple[int, MemoryRegion]]] = {}
+
+        self.msix.cb.append(self.handle_used)
+
+        self.descriptor_freed = Event()
+        self.completion_queue: Queue[tuple[list[tuple[int, MemoryRegion]], int, bool]] = Queue(4)
+
+    def bump_next_avail(self):
+        self.next_avail = self.next_avail + 1
+        if self.next_avail == self.size:
+            self.next_avail = 0
+            self.device_wrap = not self.device_wrap
+
+    def bump_next_used(self, num):
+        self.next_used = self.next_used + num
+        if self.next_used >= self.size:
+            self.next_used -= self.size
+            self.driver_wrap = not self.driver_wrap
+
+    async def do_notify(self):
+        if not self.pending_notify: return
+        log.info("Notifying device")
+        async with self.notify_lock:
+            await self.notify.write(0, self.id.to_bytes(2, 'little'))
+            await Timer(10, 'ns')
+        self.pending_notify = False
+
+    async def handle_used(self):
+        desc = Descriptor(await self.desc_mem.read(16 * self.next_used, 16))
+        if not desc.check_used(self.driver_wrap):
+            log.warning("No used descriptor after interrupt")
+            return
+
+        assert desc.id in self.inflight
+        bufs = self.inflight[desc.id]
+        log.info(f"Completion for ID {desc.id}, len {desc.length}")
+
+        del self.inflight[desc.id]
+        self.bump_next_used(len(bufs))
+        self.free_descriptors += len(bufs)
+        self.descriptor_freed.set()
+
+        await self.completion_queue.put((bufs, desc.length, desc.write))
+
+    async def make_available(self, iovecs: list[tuple[int, bool, MemoryRegion]]):
+            while len(iovecs) > self.free_descriptors:
+                log.info("Queue full, waiting...")
+                await self.do_notify()
+                self.descriptor_freed.clear()
+                await self.descriptor_freed.wait()
+            first = None
+            first_pos = None
+            for n, (handle, write, buf) in enumerate(iovecs):
+                desc = Descriptor()
+                desc.addr = buf.get_absolute_address(0)
+                desc.length = buf.size
+                desc.id = 0xffff
+                desc.write = write
+                desc.next = (n+1) != len(iovecs)
+                desc.set_avail(self.device_wrap)
+                if n > 0:
+                    await self.desc_mem.write(16 * self.next_avail, desc.bytes)
+                else:
+                    first = desc
+                    first_pos = self.next_avail
+                self.bump_next_avail()
+
+            assert first is not None and first_pos is not None
+            id = random.randint(0, 65535)
+            while id in self.inflight:
+                id = random.randint(0, 65535)
+            first.id = id
+
+            self.inflight[id] = [(handle, buf) for (handle, write, buf) in iovecs]
+            self.free_descriptors -= len(iovecs)
+            await self.desc_mem.write(16 * first_pos, first.bytes)
+
+            iovec_str = ', '.join(f'{buf.get_absolute_address(0):08x}+{buf.size:04x}' for (_, _, buf) in iovecs)
+            log.info(f"Made message available, first pos {first_pos}, id {id}, has {len(iovecs)} iovecs: {iovec_str}")
+            self.pending_notify = True
+
+    async def drain(self):
+        await self.do_notify()
+        while self.inflight:
+            self.descriptor_freed.clear()
+            await self.descriptor_freed.wait()
+
+async def driveTx(queue: VirtQueue, pool: Pool):
     log = logging.getLogger("tx")
     log.setLevel(logging.INFO)
     page_region = pool.alloc_region(16384 * 4096)
@@ -558,124 +625,45 @@ async def driveTx(queue_size: int, desc_mem: MemoryRegion, pool: Pool, notify: M
         page = page_region.create_window(4096 * id, 4096)
         return (id, page)
 
-    completed = Event()
-    next_avail = 0
-    next_used = 0
-    free_descs = queue_size
-    driver_wrap = True
-    device_wrap = True
-    pending_notify = False
-    inflight = {}
-    def bump_next_avail():
-        nonlocal next_avail, device_wrap
-        next_avail = next_avail + 1
-        if next_avail == queue_size:
-            next_avail = 0
-            device_wrap = not device_wrap
-    def bump_next_used(num):
-        nonlocal next_used, driver_wrap
-        next_used = next_used + num
-        if next_used >= queue_size:
-            next_used -= queue_size
-            driver_wrap = not driver_wrap
-    async def do_notify():
-        nonlocal pending_notify
-        if pending_notify:
-            log.info("Notifying device")
-            async with notify_lock:
-                await notify.write(0, int(1).to_bytes(2, 'little'))
-                await Timer(10, 'ns')
-        pending_notify = False
-
     async def pop():
-        nonlocal avail_pages, free_descs
-        desc = Descriptor(await desc_mem.read(16 * next_used, 16))
-        if not desc.check_used(driver_wrap):
-            log.warning("No used descriptor after interrupt")
-            return
+        while True:
+            (iovecs, length, write) = await queue.completion_queue.get()
+            assert not write and length == 0
+            # Free iovec pages
+            for (id, _) in iovecs:
+                avail_pages.append(id)
+    cocotb.start_soon(pop())
 
-        assert desc.id in inflight
-        assert not desc.write
-        assert desc.length == 0
-        (ids, bufs, lens) = inflight[desc.id]
-        log.info(f"Completion for ID {desc.id}")
-
-        # Free iovec pages
-        for id in ids:
-            avail_pages.append(id)
-
-        del inflight[desc.id]
-        bump_next_used(len(ids))
-        free_descs += len(ids)
-        completed.set()
-    msix.cb.append(pop)
-
+    prbs = prbs31(0xdeadbeef)
     while True:
         num_packets = int(pow(2, random.random() * 8))
         for _ in range(num_packets):
-            ids = []
-            bufs = []
-            lens = []
+            iovecs = []
 
             (id, buf) = get_page()
-            hdr_offset = random.randint(0, 63) # Offset within page
-            buf = buf.create_window(hdr_offset, 4096 - hdr_offset)
-            await buf.write(hdr_offset, b'\x00') # TODO
-            ids.append(id)
-            bufs.append(buf)
-            lens.append(12)
+            offset = random.randint(0, 63) # Offset within page
+            buf = buf.create_window(offset, 12)
+            await buf.write(0, b'\x00') # TODO
+            iovecs.append((id, False, buf))
 
             data_length = int(pow(2, random.random() * 7.15 + 6))
-            data = bytearray(random.randbytes(data_length-4))
-            data += zlib.crc32(data).to_bytes(4, 'little')
+            data = bytearray(next(prbs) for _ in range(data_length))
 
             for pos in range(0, len(data), 4096):
                 (id, buf) = get_page()
-                await buf.write(0, data[pos:pos+4096])
-                ids.append(id)
-                bufs.append(buf)
-                lens.append(len(data[pos:pos+4096]))
+                length = min(4096, len(data) - pos)
+                offset = random.randint(0, 4096 - length) # Offset within page
+                buf = buf.create_window(offset, length)
+                await buf.write(0, data[pos:pos+length])
+                iovecs.append((id, False, buf))
 
-            while len(bufs) > free_descs:
-                log.info("Queue full, waiting...")
-                await do_notify()
-                completed.clear()
-                await completed.wait()
-            first = None
-            first_pos = None
-            for n, (buf, length) in enumerate(zip(bufs, lens)):
-                desc = Descriptor()
-                desc.addr = buf.get_absolute_address(0)
-                desc.length = length
-                desc.id = 0xffff
-                desc.next = (n+1) != len(bufs)
-                desc.set_avail(device_wrap)
-                if n > 0:
-                    await desc_mem.write(16 * next_avail, desc.bytes)
-                else:
-                    first = desc
-                    first_pos = next_avail
-                bump_next_avail()
-            assert first is not None and first_pos is not None
-            id = 1
-            while id in inflight:
-                id = random.randint(0, 65535)
-            first.id = id
-            inflight[id] = (ids, bufs, lens)
-            await desc_mem.write(16 * first_pos, first.bytes)
-            free_descs -= len(bufs)
-            log.info(f"Made message available, first pos {first_pos}, id {id}, has {len(bufs)} iovecs: {lens} {', '.join(f'{x.get_absolute_address(0):08x}' for x in bufs)}")
-            pending_notify = True
-        await do_notify()
+            await queue.make_available(iovecs)
         log.info("Burst submitted")
-        while len(inflight) > 0:
-            completed.clear()
-            await completed.wait()
+        await queue.drain()
         log.info("Queue drained")
         await Timer(random.randint(1, 2000), 'ns')
 
-
-async def driveRx(queue_size: int, desc_mem: MemoryRegion, pool: Pool, notify: MappedRegion, notify_lock: Lock, msix: MsiVector):
+async def driveRx(queue: VirtQueue, pool: Pool):
     log = logging.getLogger("rx")
     log.setLevel(logging.INFO)
     page_region = pool.alloc_region(16384 * 4096)
@@ -686,107 +674,40 @@ async def driveRx(queue_size: int, desc_mem: MemoryRegion, pool: Pool, notify: M
         page = page_region.create_window(4096 * id, 4096)
         return (id, page)
 
-    completed = Event()
-    next_avail = 0
-    next_used = 0
-    free_descs = queue_size
-    driver_wrap = True
-    device_wrap = True
-    pending_notify = False
-    inflight = {}
-    def bump_next_avail():
-        nonlocal next_avail, device_wrap
-        next_avail = next_avail + 1
-        if next_avail == queue_size:
-            next_avail = 0
-            device_wrap = not device_wrap
-    def bump_next_used(num):
-        nonlocal next_used, driver_wrap
-        next_used = next_used + num
-        if next_used >= queue_size:
-            next_used -= queue_size
-            driver_wrap = not driver_wrap
-    async def do_notify():
-        nonlocal pending_notify
-        if pending_notify:
-            log.info("Notifying device")
-            async with notify_lock:
-                await notify.write(0, int(0).to_bytes(2, 'little'))
-                await Timer(10, 'ns')
-        pending_notify = False
+    prbs = prbs31(0xdeadbeef)
 
     async def pop():
-        nonlocal avail_pages, free_descs
-        desc = Descriptor(await desc_mem.read(16 * next_used, 16))
-        if not desc.check_used(driver_wrap):
-            log.warning("No used descriptor after interrupt")
-            return
+        while True:
+            (iovecs, length, write) = await queue.completion_queue.get()
+            assert write
+            assert length >= 12
 
-        assert desc.id in inflight
-        assert desc.write
-        assert desc.length >= 12
-        (ids, bufs, lens) = inflight[desc.id]
-        log.info(f"Completion for ID {desc.id}, len {desc.length}")
+            # Check packet data
+            packetLen = length - 12
+            for (_, buf) in iovecs[1:]:
+                data = await buf.read(0, min(packetLen, 4096))
+                for byte in data:
+                    assert byte == next(prbs)
+                packetLen -= len(data)
+                if packetLen == 0: break
 
-        # Free iovec pages
-        for id in ids:
-            avail_pages.append(id)
-
-        del inflight[desc.id]
-        bump_next_used(len(ids))
-        free_descs += len(ids)
-        completed.set()
-    msix.cb.append(pop)
+            # Free iovec pages
+            for (id, _) in iovecs:
+                avail_pages.append(id)
+    cocotb.start_soon(pop())
 
     while True:
-        ids = []
-        bufs = []
-        lens = []
+        iovecs = []
 
         (id, buf) = get_page()
-        hdr_offset = random.randint(0, 63) # Offset within page
-        buf = buf.create_window(hdr_offset, 4096 - hdr_offset)
-        ids.append(id)
-        bufs.append(buf)
-        lens.append(12)
+        offset = random.randint(0, 63) # Offset within page
+        buf = buf.create_window(offset, 12)
+        iovecs.append((id, True, buf))
 
-        for _ in range(4):
-            (id, buf) = get_page()
-            ids.append(id)
-            bufs.append(buf)
-            lens.append(4096)
+        data_pages = [get_page() for _ in range(4)]
+        iovecs += [(id, True, buf) for (id, buf) in data_pages]
 
-        while len(bufs) > free_descs:
-            log.info("Queue full, waiting...")
-            await do_notify()
-            completed.clear()
-            await completed.wait()
-        first = None
-        first_pos = None
-        for n, (buf, length) in enumerate(zip(bufs, lens)):
-            desc = Descriptor()
-            desc.addr = buf.get_absolute_address(0)
-            desc.length = length
-            desc.id = 0xffff
-            desc.write = True
-            desc.next = (n+1) != len(bufs)
-            desc.set_avail(device_wrap)
-            if n > 0:
-                await desc_mem.write(16 * next_avail, desc.bytes)
-            else:
-                first = desc
-                first_pos = next_avail
-            bump_next_avail()
-        assert first is not None and first_pos is not None
-        id = 1
-        while id in inflight:
-            id = random.randint(0, 65535)
-        first.id = id
-        inflight[id] = (ids, bufs, lens)
-        await desc_mem.write(16 * first_pos, first.bytes)
-        free_descs -= len(bufs)
-        log.info(f"Made message available, first pos {first_pos}, id {id}, has {len(bufs)} iovecs: {lens} {', '.join(f'{x.get_absolute_address(0):08x}' for x in bufs)}")
-        pending_notify = True
+        await queue.make_available(iovecs)
 
 async def waitUntilTrue(sig, clk, max_cycles):
     for _ in range(max_cycles):
@@ -834,12 +755,8 @@ async def test(dut):
     (desc, queue_sizes, notify) = await setupVirtio(dev, pool)
 
     notify_lock = Lock()
-    cocotb.start_soon(driveRx(queue_sizes[0], desc[0], pool, notify, notify_lock, vecs[1]))
-    cocotb.start_soon(driveTx(queue_sizes[1], desc[1], pool, notify, notify_lock, vecs[2]))
+    queues = [VirtQueue(id, size, desc, notify, notify_lock, vec) for (id, (size, desc, vec)) in enumerate(zip(queue_sizes, desc, vecs[1:]))]
+    cocotb.start_soon(driveRx(queues[0], pool))
+    cocotb.start_soon(driveTx(queues[1], pool))
 
-    while True:
-        await Timer(1, 'us')
-        await FallingEdge(dut.clk)
-        dut.io_commands_nic_transmit_packet.value = True
-        await FallingEdge(dut.clk)
-        dut.io_commands_nic_transmit_packet.value = False
+    await Timer(1, 'sec')
