@@ -105,7 +105,7 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
 
     // Channel to resolve queue numbers to message info
     val info_req = slave Flow(UInt(queueBits))
-    val info_rsp = master Flow(MessageInfo(reassemblyPosBits))
+    val info_rsp = master Stream(MessageInfo(reassemblyPosBits))
 
     val err = out port UInt(8 bits)
   }
@@ -137,8 +137,16 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
   // Currently, we make space for full messages per queue.
   val slots = Vec.fill(numQueues)(Vec.fill(2)(Reg(MessageSlotEntry(descPerMessage, reassemblyPosBits)).initZero()))
   val slotFree = slots.map(_.map(!_.ready).orR).asBits
-  val readySlot = slots.map(slots => Mux(slots(0).ready && slots(0).readReady, U(0), U(1)))
-  io.queue_ready := slots.map(_.map(slot => slot.ready && slot.readReady).orR).asBits
+
+  val slotQueues = (0 until numQueues).map(_ => StreamFifo(UInt(1 bits), 2)).toList
+  val slotQueuePush = Vec.fill(numQueues)(Stream(UInt(1 bits)))
+  val slotQueuePop = Vec.fill(numQueues)(Stream(UInt(1 bits)))
+  slotQueuePush.zip(slotQueuePop).zip(slotQueues).foreach{ case ((push, pop), queue) => {
+    queue.io.push << push
+    queue.io.pop >> pop
+    push.setIdle()
+    pop.setBlocked()
+  }}
 
   // Whether VQs should be polled depends on:
   // - Whether the queue is even enabled
@@ -167,15 +175,18 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
   val messageSlot = Reg(UInt(1 bits))
 
   // Resolve queue numbers to read slots
-  val infoSlot = slots(io.info_req.payload)(readySlot(io.info_req.payload))
-  io.info_rsp.payload.messageSlot := readySlot(io.info_req.payload)
+  val readySlot = slotQueuePop(io.info_req.payload).payload
+  val infoSlot = slots(io.info_req.payload)(readySlot)
+  io.info_rsp.payload.messageSlot := readySlot
   io.info_rsp.payload.hasReadSlot := infoSlot.hasReadSlot
   io.info_rsp.payload.readSlot := infoSlot.readSlot
   io.info_rsp.payload.readLen := infoSlot.readLen
   io.info_rsp.payload.writeLen := infoSlot.writeLen
   io.info_rsp.payload.numDesc := infoSlot.numDesc
   io.info_rsp.payload.id := infoSlot.id
-  io.info_rsp.valid := io.info_req.valid
+  io.info_rsp.valid := io.info_req.valid && slotQueuePop(io.info_req.payload).valid
+  slotQueuePop(io.info_req.payload).ready := io.info_rsp.fire
+  io.queue_ready := slots.zip(slotQueuePop).map{ case (slots, pop) => pop.valid && slots(pop.payload).ready && slots(pop.payload).readReady }.asBits
 
   // Handle read request completions
   when(io.fetch_rsp.fire) {
@@ -498,6 +509,9 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
               newMessage.ready := True
 
               slots(pollQueue)(messageSlot) := newMessage
+              slotQueuePush(pollQueue).payload := messageSlot
+              slotQueuePush(pollQueue).valid := True
+              // TODO: Assert push-queue ready
             }
 
             inChain := descriptor.flag_next

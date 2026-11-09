@@ -130,7 +130,7 @@ case class VirtioQueueHandler(queueBits: BitCount, reassemblyBytes: Int, descPer
 
     // Channel to resolve queue numbers to message info
     val info_req = slave Flow(UInt(queueBits))
-    val info_rsp = master Flow(MessageInfo(reassemblyPosBits))
+    val info_rsp = master Stream(MessageInfo(reassemblyPosBits))
 
     val pollerErr = out port UInt(8 bits)
     val readerErr = out port UInt(8 bits)

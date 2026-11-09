@@ -24,7 +24,7 @@ case class VirtioNetDevice(queueBits: BitCount, reassemblyPosBits: BitCount) ext
 
     // Channel to resolve queue numbers to message info
     val msg_info_req = master Flow(UInt(queueBits))
-    val msg_info_rsp = slave Flow(MessageInfo(reassemblyPosBits))
+    val msg_info_rsp = slave Stream(MessageInfo(reassemblyPosBits))
 
     val packets_rx = slave Stream(Fragment(PacketData()))
   }
@@ -34,6 +34,7 @@ case class VirtioNetDevice(queueBits: BitCount, reassemblyPosBits: BitCount) ext
   io.msg_read_rsp.setBlocked()
   io.msg_complete.setIdle()
   io.msg_info_req.setIdle()
+  io.msg_info_rsp.setBlocked()
   io.packets_rx.setBlocked()
 
   val rx = new StateMachine {
@@ -43,12 +44,14 @@ case class VirtioNetDevice(queueBits: BitCount, reassemblyPosBits: BitCount) ext
       whenIsActive {
         when (io.msg_queues_ready(0) && io.packets_rx.valid) {
           io.msg_info_req.push(U(0))
+          io.msg_info_rsp.ready := True
           when(io.msg_info_rsp.fire) {
             info := io.msg_info_rsp.payload
             goto(headerRx)
           }
         } elsewhen (io.msg_queues_ready(1)) {
           io.msg_info_req.push(U(1))
+          io.msg_info_rsp.ready := True
           when(io.msg_info_rsp.fire) {
             info := io.msg_info_rsp.payload
             goto(txComplete)

@@ -22,7 +22,7 @@ case class DummyDevice(queueBits: BitCount, reassemblyPosBits: BitCount) extends
 
     // Channel to resolve queue numbers to message info
     val msg_info_req = master Flow(UInt(queueBits))
-    val msg_info_rsp = slave Flow(MessageInfo(reassemblyPosBits))
+    val msg_info_rsp = slave Stream(MessageInfo(reassemblyPosBits))
   }
 
   io.msg_write.setIdle()
@@ -30,6 +30,7 @@ case class DummyDevice(queueBits: BitCount, reassemblyPosBits: BitCount) extends
   io.msg_read_rsp.setBlocked()
   io.msg_complete.setIdle()
   io.msg_info_req.setIdle()
+  io.msg_info_rsp.setBlocked()
 
   val fsm = new StateMachine {
     val queue = Reg(UInt(queueBits))
@@ -40,6 +41,7 @@ case class DummyDevice(queueBits: BitCount, reassemblyPosBits: BitCount) extends
           val next = OHToUInt(OHMasking.first(io.msg_queues_ready))
           queue := next
           io.msg_info_req.push(next)
+          io.msg_info_rsp.ready := True
           when(io.msg_info_rsp.fire) {
             info := io.msg_info_rsp.payload
             when (io.msg_info_rsp.payload.readLen > 0 && io.msg_info_rsp.payload.writeLen > 0) {

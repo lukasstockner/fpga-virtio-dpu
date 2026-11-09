@@ -108,7 +108,7 @@ case class PcieSystem(with_drp: Boolean, with_sniffer: Boolean, with_phy: Boolea
 
     // Channel to resolve queue numbers to message info
     val msg_info_req = slave Flow(UInt(queueBits))
-    val msg_info_rsp = master Flow(MessageInfo(reassemblyPosBits))
+    val msg_info_rsp = master Stream(MessageInfo(reassemblyPosBits))
   }
 
   val cdPcie = ClockDomain.internal("pcie")
