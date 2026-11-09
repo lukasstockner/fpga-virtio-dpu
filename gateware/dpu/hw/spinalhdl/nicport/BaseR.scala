@@ -75,6 +75,14 @@ case class Block() extends Bundle {
     this.data := content ## tag
     this
   }
+
+  def end(data: Bits, length: UInt): Block = {
+    this.header := B"2'b01"
+    val tag = Vec(List(0x87, 0x99, 0xaa, 0xb4, 0xcc, 0xd2, 0xe1, 0xff).map(B(_)))(length)
+    val content = data.resize(56 bits) & ~(Bits(56 bits).setAll() |<< (length << 3))
+    this.data := content ## tag
+    this
+  }
 }
 
 case class Scramble(lanes: Int) extends Component {
@@ -141,50 +149,12 @@ case class RXStatus() extends Bundle {
   val start_block = Bool()
 }
 
-case class IdleTransmitter(marker: Long) extends Component {
-  val io = new Bundle {
-    val stream = master Stream (Block())
-  }
-
-  val inBlock = Block()
-  inBlock.data := B"64'x000000000000001E"
-  inBlock.header := B"2'b01"
-
-  val scrambler = Scramble(1)
-  scrambler.io.input.payload := Vec(Block().idle())
-  // Scrambler input must always be valid.
-  scrambler.io.input.valid := True
-
-  val alignmentMarker = B(marker, 48 bits)
-  val alignmentBlock = Block()
-  alignmentBlock.data := (B"8'x00" ## alignmentMarker(
-    47 downto 24
-  ) ## B"8'x00" ## alignmentMarker(23 downto 0))
-  alignmentBlock.header := B"2'b01"
-
-  io.stream.valid := True
-
-  val counter = Reg(UInt(14 bits), U(0))
-  when(io.stream.fire) {
-    counter := counter + 1
-  }
-  when(counter === U(0)) {
-    io.stream.payload := alignmentBlock
-  } otherwise {
-    // No need to check valid here, scrambler must always be valid, we can't pause.
-    io.stream.payload := scrambler.io.output.payload(0)
-  }
-}
-
-case class WideEncoder(markerCounterWidth: BitCount) extends Component {
+case class AlignmentInserter(markerCounterWidth: BitCount) extends Component {
   val io = new Bundle {
     // Input must always be valid!
     val input = slave Stream (Vec.fill(4)(Block()))
     val output = master Stream (Vec.fill(4)(Block()))
   }
-
-  val scrambler = Scramble(4)
-  scrambler.io.input << io.input
 
   val alignmentBlocks = Vec.fill(4)(Block())
   for ((block, i) <- alignmentBlocks.zipWithIndex) {
@@ -195,81 +165,13 @@ case class WideEncoder(markerCounterWidth: BitCount) extends Component {
     block.data := (~bip3 ## ~marker ## bip3 ## marker)
   }
 
-  io.output.valid := True
-
-  val counter = Reg(UInt(markerCounterWidth), U(0))
-  when(io.output.fire) {
-    counter := counter + 1
-  }
-  when(counter === U(0)) {
-    io.output.payload := alignmentBlocks
+  val counter = Counter(markerCounterWidth, io.output.fire)
+  when(counter.willUnderflowIfDec) {
     // Stall scrambler (and therefore input) for one cycle
-    scrambler.io.output.ready := False
+    io.input.setBlocked()
+    io.output.valid := True
+    io.output.payload := alignmentBlocks
   } otherwise {
-    // No need to check valid here, scrambler must always be valid, we can't pause.
-    io.output.payload := scrambler.io.output.payload
-    scrambler.io.output.ready := io.output.fire
-  }
-}
-
-case class PacketTransmitter() extends Component {
-  val io = new Bundle {
-    val sendPacket = in port Bool()
-
-    val output = master Stream (Vec.fill(4)(Block()))
-  }
-
-  // Required
-  io.output.valid := True
-  // Default
-  io.output.payload := Vec.fill(4)(Block().idle())
-
-  val fsm = new StateMachine {
-    val stateIdle: State = new State with EntryPoint {
-      whenIsActive {
-        when(io.sendPacket.edge()) {
-          goto(stateSendA)
-        }
-      }
-    }
-    val stateSendA = new State {
-      whenIsActive {
-        io.output.payload := Vec(
-          Block().start(List(0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0xd5)),
-          Block().data(List(0x33, 0x33, 0x00, 0x00, 0x00, 0x01, 0xb2, 0xb2)),
-          Block().data(List(0xb2, 0xb2, 0xb2, 0xb2, 0xc0, 0xca, 0xc0, 0x1a)),
-          Block().data(List(0xc0, 0xca, 0xc0, 0x1a, 0xc0, 0xca, 0xc0, 0x1a))
-        )
-        when(io.output.fire) {
-          goto(stateSendB)
-        }
-      }
-    }
-    val stateSendB = new State {
-      whenIsActive {
-        io.output.payload := Vec(
-          Block().data(List(0xc0, 0xca, 0xc0, 0x1a, 0xc0, 0xca, 0xc0, 0x1a)),
-          Block().data(List(0xc0, 0xca, 0xc0, 0x1a, 0xc0, 0xca, 0xc0, 0x1a)),
-          Block().data(List(0xc0, 0xca, 0xc0, 0x1a, 0xc0, 0xca, 0xc0, 0x1a)),
-          Block().data(List(0xc0, 0xca, 0xc0, 0x1a, 0xe1, 0x0e, 0xd4, 0xe7))
-        )
-        when(io.output.fire) {
-          goto(stateSendEnd)
-        }
-      }
-    }
-    val stateSendEnd = new State {
-      whenIsActive {
-        io.output.payload := Vec(
-          Block().end(List()),
-          Block().idle(),
-          Block().idle(),
-          Block().idle()
-        )
-        when(io.output.fire) {
-          goto(stateIdle)
-        }
-      }
-    }
+    io.input >> io.output
   }
 }

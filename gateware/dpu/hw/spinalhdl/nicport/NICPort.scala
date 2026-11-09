@@ -39,7 +39,6 @@ case class NICPortCounters() extends Bundle {
 
 case class NICPortCommands() extends Bundle {
   val reset_pma = Bool()
-  val transmit_packet = Bool()
   val eye_poll = Bits(4 bits)
   val autoneg_rx = Bits(4 bits)
 }
@@ -66,6 +65,8 @@ case class NICPort(with_phy: Boolean, with_drp: Boolean, alignmentWidth: BitCoun
     val done = out port NICPortDone()
 
     val packets_rx = master Flow(Fragment(PacketData()))
+    val packets_tx = slave Stream(Fragment(PacketData()))
+    val packets_tx_frontpad = in port UInt(5 bits)
   }
 
   val txClockGen = GTYClockGen("tx", with_phy)
@@ -247,20 +248,20 @@ case class NICPort(with_phy: Boolean, with_drp: Boolean, alignmentWidth: BitCoun
     val decoder = resetArea.decoder
   }
 
-  val toggleTransmitPacket = Reg(Bool).toggleWhen(io.commands.transmit_packet)
   val tx = new ClockingArea(cdTx) {
-    val commandTransmitPacket = BufferCC.withTag(toggleTransmitPacket).edge()
+    val fcs = SendFCS()
+    val encoder = BlockEncoder()
+    val scrambler = Scramble(4)
+    val alignment = AlignmentInserter(alignmentWidth)
 
-    // Generate 66b blocks
-    val transmitter = PacketTransmitter()
-    transmitter.io.sendPacket := commandTransmitPacket
-
-    // Scramble and insert alignment
-    val encoder = WideEncoder(alignmentWidth)
-    encoder.io.input << transmitter.io.output
+    io.packets_tx >> fcs.io.input
+    io.packets_tx_frontpad <> fcs.io.inputFrontPad
+    fcs.io.output >> encoder.io.input
+    encoder.io.output >> scrambler.io.input
+    scrambler.io.output >> alignment.io.input
 
     // Split blocks across lanes
-    val streams = StreamFork(encoder.io.output, 4, true)
+    val streams = StreamFork(alignment.io.output, 4, true)
     for (((lane, stream), i) <- lanes.zip(streams).zipWithIndex) {
       lane.tx.blocks << stream.map(_(i))
     }

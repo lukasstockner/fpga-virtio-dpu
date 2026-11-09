@@ -186,7 +186,7 @@ case class FCSPostAligner() extends Component {
   // Input are packets with 0-31 bytes of front padding and at least one byte of data, ending on a fragment boundary (no tail padding).
   // Output are the same packets, realigned to have 8 bytes of front padding (to accomodate a start block), with the 32-bit FCS
   // appended at the end of the data, and tail-padded to a fragment boundary.
-  // Packet good-flag is passed through unchanged, length is increased by 4.
+  // Packet good-flag is passed through unchanged, length is increased by 12.
   //
   // Depending on how long the input front and tail padding are, the output may be one fragment more.
   //
@@ -219,8 +219,7 @@ case class FCSPostAligner() extends Component {
   val combinedData = Mux(io.input.firstFire, rotated, (rotated & newMask) | (stored & ~newMask))
 
   io.output.payload.fragment.data := combinedData
-  // FCS counts towards length, start block does not.
-  io.output.payload.fragment.length := length + U(4)
+  io.output.payload.fragment.length := length + U(12)
   // The last output fragment is always at least one cycle after the last input, so we can just register this.
   io.output.payload.fragment.good := RegNextWhen(input.payload.fragment.good, input.lastFire) setWhen(io.output.lastFire)
   when (!appendingFCS) {

@@ -91,10 +91,9 @@ async def test(dut):
 
         # Append data
         data = dut.io_output_payload_fragment_data.value.to_bytes(byteorder='little')
-        effective_length = length + 8
-        if dut.io_output_payload_last.value and effective_length % 32:
+        if dut.io_output_payload_last.value and length % 32:
             # Skip padding
-            packet += data[0 : effective_length % 32]
+            packet += data[0 : length % 32]
         else:
             packet += data
 
