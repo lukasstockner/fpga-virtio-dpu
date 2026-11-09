@@ -4,7 +4,7 @@ import spinalhdl.pcie._
 import spinalhdl.nicport._
 
 import spinal.core._
-import spinal.core.SpinalConfig
+import spinal.lib._
 
 case class DUT() extends Component {
   val io = new Bundle {
@@ -33,8 +33,12 @@ case class DUT() extends Component {
   pcie.io.commands.write_address_set <> io.commands.pcie_write_address_set
   pcie.io.control <> io.control.pcie
 
-  val packetBuffer = PacketBuffer(nicPort.cdTx, pcie.cdPcie)
-  nicPort.io.packets_rx >> packetBuffer.io.input
+  val rxPacketBuffer = PacketBuffer(nicPort.cdTx, pcie.cdPcie)
+  nicPort.io.packets_rx >> rxPacketBuffer.io.input
+
+  val txPacketBuffer = TXPacketBuffer(pcie.cdPcie, nicPort.cdTx)
+  nicPort.io.packets_tx << txPacketBuffer.io.output
+  nicPort.io.packets_tx_frontpad := U(12)
 
   new ClockingArea(pcie.cdPcie) {
     val device = VirtioNetDevice(pcie.queueBits, pcie.reassemblyPosBits)
@@ -45,7 +49,8 @@ case class DUT() extends Component {
     device.io.msg_read_req >> pcie.io.msg_read_req
     device.io.msg_read_rsp << pcie.io.msg_read_rsp
     device.io.msg_write >> pcie.io.msg_write
-    device.io.packets_rx << packetBuffer.io.output
+    device.io.packets_rx << rxPacketBuffer.io.output
+    device.io.packets_tx >> txPacketBuffer.io.input
   }
 }
 

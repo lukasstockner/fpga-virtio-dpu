@@ -8,6 +8,7 @@ import spinal.lib.fsm.StateMachine
 import spinal.lib.fsm.State
 import spinal.lib.fsm.EntryPoint
 import spinalhdl.nicport.PacketData
+import spinalhdl.nicport.TXPacketData
 
 case class VirtioNetDevice(queueBits: BitCount, reassemblyPosBits: BitCount) extends Component {
   assert(reassemblyPosBits.value >= 14)
@@ -27,6 +28,7 @@ case class VirtioNetDevice(queueBits: BitCount, reassemblyPosBits: BitCount) ext
     val msg_info_rsp = slave Stream(MessageInfo(reassemblyPosBits))
 
     val packets_rx = slave Stream(Fragment(PacketData()))
+    val packets_tx = master Stream(Fragment(TXPacketData()))
   }
 
   io.msg_write.setIdle()
@@ -36,8 +38,9 @@ case class VirtioNetDevice(queueBits: BitCount, reassemblyPosBits: BitCount) ext
   io.msg_info_req.setIdle()
   io.msg_info_rsp.setBlocked()
   io.packets_rx.setBlocked()
+  io.packets_tx.setIdle()
 
-  val rx = new StateMachine {
+  val fsm = new StateMachine {
     val info = Reg(MessageInfo(reassemblyPosBits))
     val packetLen = Reg(UInt(14 bits))
     val init: State = new State with EntryPoint {
@@ -47,19 +50,19 @@ case class VirtioNetDevice(queueBits: BitCount, reassemblyPosBits: BitCount) ext
           io.msg_info_rsp.ready := True
           when(io.msg_info_rsp.fire) {
             info := io.msg_info_rsp.payload
-            goto(headerRx)
+            goto(rxHeader)
           }
-        } elsewhen (io.msg_queues_ready(1)) {
+        } elsewhen (io.msg_queues_ready(1) && io.packets_tx.ready) {
           io.msg_info_req.push(U(1))
           io.msg_info_rsp.ready := True
           when(io.msg_info_rsp.fire) {
             info := io.msg_info_rsp.payload
-            goto(txComplete)
+            goto(txReq)
           }
         }
       }
     }
-    val headerRx = new State {
+    val rxHeader = new State {
       whenIsActive {
         // io.packets_rx.valid was checked before, sender can't take it back
         packetLen := io.packets_rx.payload.fragment.length
@@ -119,6 +122,31 @@ case class VirtioNetDevice(queueBits: BitCount, reassemblyPosBits: BitCount) ext
           } otherwise {
             goto(rxDataL)
           }
+        }
+      }
+    }
+    val txReq = new State {
+      whenIsActive {
+        io.msg_read_req.payload.slot := info.readSlot
+        io.msg_read_req.payload.pos := U(0)
+        // Round up to 16B (fragment length), divide by 16, then subtract 1 because end is inclusive
+        io.msg_read_req.payload.end := (info.readLen - U(1))(reassemblyPosBits.value-1 downto 4)
+        io.msg_read_req.valid := True
+        when (io.msg_read_req.fire) {
+          goto(txData)
+        }
+      }
+    }
+    val txData = new State {
+      whenIsActive {
+        // TODO: io.packets_tx.valid must remain asserted, check that it is
+        io.packets_tx.payload.fragment.length := (info.readLen - U(12)).resized
+        io.packets_tx.payload.fragment.data := io.msg_read_rsp.payload.fragment
+        io.packets_tx.payload.last := io.msg_read_rsp.payload.last
+        io.packets_tx.valid := io.msg_read_rsp.valid
+        io.msg_read_rsp.ready := io.packets_tx.ready
+        when (io.packets_tx.lastFire) {
+          goto(txComplete)
         }
       }
     }
