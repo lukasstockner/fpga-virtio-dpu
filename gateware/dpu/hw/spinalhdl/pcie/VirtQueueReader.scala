@@ -86,18 +86,25 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: I
   }
 
   val reading = Reg(Bool) init False
-  val readingReq = Reg(MessageReadReq(reassemblyPosBits))
+  val readingSlot = RegNextWhen(io.read_req.payload.slot, io.read_req.fire)
+  val readingEnd = RegNextWhen(io.read_req.payload.end, io.read_req.fire)
+  val readingPos = Reg(UInt(reassemblyPosBits - (4 bits)))
+  val readingNextPos = CombInit(readingPos)
+  readingPos := readingNextPos
   io.read_req.ready := !reading
   when (io.read_req.fire) {
-    readingReq := io.read_req.payload
+    readingNextPos := io.read_req.payload.pos
     reading := True
   }
-  val readingPos = readingReq.pos.resize(reassembly.addressWidth - readingReq.slot.getWidth)
-  io.read_rsp.payload.fragment := reassembly.readSync((readingReq.slot ## readingPos).asUInt, reading)
-  io.read_rsp.payload.last := readingReq.pos === readingReq.end
+  // Shortcut: Start read on first cycle, don't wait for register
+  val readingCurEnd = Mux(reading, readingEnd, io.read_req.payload.end)
+  val readingCurSlot = Mux(reading, readingSlot, io.read_req.payload.slot)
+  val readingIdx = readingCurSlot ## readingNextPos.resize(reassembly.addressWidth - readingCurSlot.getWidth)
+  io.read_rsp.payload.fragment := reassembly.readSync(readingIdx.asUInt, reading || io.read_req.fire)
+  io.read_rsp.payload.last := readingPos === readingCurEnd
   io.read_rsp.valid := reading
   when (io.read_rsp.fire) {
-    readingReq.pos := readingReq.pos + U(1)
+    readingNextPos := readingPos + 1
     when (io.read_rsp.payload.last) {
       reading := False
     }
