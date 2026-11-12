@@ -160,8 +160,6 @@ async def setupPCIe(dut):
 
         cc_bus=AxiStreamBus.from_prefix(ip, "s_axis_cc"),
 
-        pcie_tfc_nph_av=ip.pcie_tfc_nph_av,
-        pcie_tfc_npd_av=ip.pcie_tfc_npd_av,
         cfg_phy_link_down=ip.cfg_phy_link_down,
         cfg_phy_link_status=ip.cfg_phy_link_status,
         cfg_negotiated_width=ip.cfg_negotiated_width,
@@ -200,13 +198,6 @@ async def setupPCIe(dut):
         cfg_msg_received=ip.cfg_msg_received,
         cfg_msg_received_data=ip.cfg_msg_received_data,
         cfg_msg_received_type=ip.cfg_msg_received_type,
-        cfg_fc_ph=ip.cfg_fc_ph,
-        cfg_fc_pd=ip.cfg_fc_pd,
-        cfg_fc_nph=ip.cfg_fc_nph,
-        cfg_fc_npd=ip.cfg_fc_npd,
-        cfg_fc_cplh=ip.cfg_fc_cplh,
-        cfg_fc_cpld=ip.cfg_fc_cpld,
-        cfg_fc_sel=ip.cfg_fc_sel,
         cfg_dsn=ip.cfg_dsn,
         cfg_bus_number=ip.cfg_bus_number,
         cfg_power_state_change_ack=ip.cfg_power_state_change_ack,
@@ -555,19 +546,23 @@ class VirtQueue:
         self.pending_notify = False
 
     async def handle_used(self):
-        desc = Descriptor(await self.desc_mem.read(16 * self.next_used, 16))
-        if not desc.check_used(self.driver_wrap):
-            log.warning("No used descriptor after interrupt")
-            return
+        first = True
+        while True:
+            desc = Descriptor(await self.desc_mem.read(16 * self.next_used, 16))
+            if not desc.check_used(self.driver_wrap):
+                if first:
+                    log.warning("No used descriptor after interrupt")
+                return
+            first = False
 
-        assert desc.id in self.inflight
-        bufs = self.inflight[desc.id]
-        log.info(f"Completion for ID {desc.id}, len {desc.length}")
+            assert desc.id in self.inflight
+            bufs = self.inflight[desc.id]
+            log.info(f"Completion for ID {desc.id}, len {desc.length}")
 
-        del self.inflight[desc.id]
-        self.bump_next_used(len(bufs))
-        self.free_descriptors += len(bufs)
-        self.descriptor_freed.set()
+            del self.inflight[desc.id]
+            self.bump_next_used(len(bufs))
+            self.free_descriptors += len(bufs)
+            self.descriptor_freed.set()
 
         await self.completion_queue.put((bufs, desc.length, desc.write))
 

@@ -367,34 +367,35 @@ case class VirtioMsiX() extends Component {
     io.bus_pba.ACK := True
   }
 
+  // Make sure we handle triggers even while sending another interrupt.
+  val fireCtr = Vec.fill(4)(Reg(UInt(6 bits)) init U(0))
+  val fireTimer = Vec.fill(4)(Reg(UInt(10 bits)) init U(0))
+  when (io.trigger.fire) {
+    pba(io.trigger.payload) := True
+    when (!fireCtr(io.trigger.payload).andR) {
+      fireCtr(io.trigger.payload) := fireCtr(io.trigger.payload) + 1
+    }
+  }
+  fireTimer.zip(pba).foreach{case (timer, pending) => when (pending && !timer.andR) {timer := timer + 1}}
+
   // Interrupts may be deferred while the vector is masked, and must be send once the vector is unmasked.
   // Therefore, whenever we have pending & ~mask, we want to send an interrupt.
   // This is also a convenient way to handle incoming interrupt triggers while we're busy sending another -
   // just set PBA, so we'll do it later.
-  val deferred = pba.asBits & ~mask.asBits
+  val pending = pba.asBits & ~mask.asBits & (fireCtr.map(_.andR).asBits | fireTimer.map(_.andR).asBits)
 
   val fsm = new StateMachine {
     val vector = Reg(UInt(2 bits))
 
-    // Entry point state: Wait for a trigger (direct or deferred).
+    // Entry point state: Wait for an interrupt to be pending.
     val idle = new State with EntryPoint {
       whenIsActive {
-        when (io.trigger.fire) {
-          val selected = io.trigger.payload
-          // Check if that vector is masked - if yes, mark it as pending instead.
-          when (mask(selected)) {
-            pba(selected) := True
-          } otherwise {
-            vector := selected
-            // Clear pending just in case this vector also happens to be pending right now.
-            pba(selected) := False
-            goto(sendHeader)
-          }
-        } elsewhen (deferred.orR) {
-          // Can't be masked here, so always send.
-          val selected = OHToUInt(OHMasking.first(deferred))
+        when (pending.orR) {
+          val selected = OHToUInt(OHMasking.first(pending))
           vector := selected
           pba(selected) := False
+          fireCtr(selected).setAllTo(False)
+          fireTimer(selected).setAllTo(False)
           goto(sendHeader)
         }
       }
@@ -448,11 +449,6 @@ case class VirtioMsiX() extends Component {
         }
       }
     }
-  }
-
-  // Make sure we handle triggers even while sending another interrupt.
-  when (io.trigger.fire && !fsm.isActive(fsm.idle)) {
-    pba(io.trigger.payload) := True
   }
 }
 
