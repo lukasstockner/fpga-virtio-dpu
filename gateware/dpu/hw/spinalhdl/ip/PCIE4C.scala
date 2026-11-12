@@ -32,8 +32,8 @@ case class PcieInterrupt() extends Bundle {
 }
 
 case class PcieCfgMgmt() extends Bundle with IMasterSlave {
-    val addr = in port Bits(10 bits)
-    val function_number = in port Bits(8 bits)
+    val addr = in port UInt(10 bits)
+    val function_number = in port UInt(8 bits)
     val write = in port Bool()
     val write_data = in port Bits(32 bits)
     val byte_enable = in port Bits(4 bits)
@@ -51,8 +51,8 @@ case class PcieCfgMgmt() extends Bundle with IMasterSlave {
 case class PcieCfgExt() extends Bundle {
     val read_received = out port Bool()
     val write_received = out port Bool()
-    val register_number = out port Bits(10 bits)
-    val function_number = out port Bits(8 bits)
+    val register_number = out port UInt(10 bits)
+    val function_number = out port UInt(8 bits)
     val write_data = out port Bits(32 bits)
     val write_byte_enable = out port Bits(4 bits)
     val read_data = in port Bits(32 bits)

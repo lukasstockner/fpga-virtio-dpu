@@ -5,10 +5,14 @@ import spinalhdl.ip.PcieCfgMgmt
 import spinal.core._
 import spinal.lib._
 
-// BIG TODO: FUNCTION AWARENESS
+case class ConfigSpaceAddress() extends Bundle {
+  val reg = UInt(10 bits)
+  val func = UInt(8 bits)
+}
+
 case class PcieConfigSpace() extends Component {
   val io = new Bundle {
-    val addr = slave Stream(UInt(12 bits))
+    val addr = slave Stream(ConfigSpaceAddress())
     val value = master Flow(Bits(32 bits))
     val cfg_mgmt = master(PcieCfgMgmt())
   }
@@ -60,203 +64,127 @@ case class PcieConfigSpace() extends Component {
   // 3: VIRTIO_PCI_CAP_COMMON_CFG at 0xb0, VIRTIO_PCI_CAP_DEVICE_CFG at 0x50
   //    Triggered by reading 0x50 while in stage 2 (indicates host has moved to the fourth cap)
   //    Host reads 0x50 in this stage
-  val stage = Reg(UInt(2 bits)) init U(0)
+  val stages = Vec.fill(4)(Reg(UInt(2 bits)) init U(0))
+
+  val capTypes = Vec(List(0x01, 0x03, 0x02, 0x04).map(B(_, 8 bits)))
+  val capNext = Vec(List(0x50, 0xB0, 0x50, 0x00).map(B(_, 8 bits)))
+  val capNextExt = Vec(List(0x4A0, 0x4C0, 0x4E0, 0x000).map(B(_, 12 bits)))
+  val capLen = Vec(List(0x10, 0x10, 0x14, 0x10).map(B(_, 8 bits)))
+  val capLenExt = Vec(List(0x014, 0x014, 0x018, 0x014).map(B(_, 12 bits)))
+  val capOffset = Vec(List(0x0000, 0x2000, 0x1000, 0x3000).map(B(_, 32 bits)))
 
   io.value.valid := False
   io.value.payload := B"32'xffffffff"
 
-  // cfg_mgmt writes are driven by reads from the 0xb0 range.
-  // This works since the host doesn't access a 0x50 field without previously
-  // accessing the corresponding 0xb0 field.
-  // TODO: It'd be more elegant to write the entire range after a stage transition
-  // (while pausing request processing) to avoid this assumption.
+  // Write our vendor-defined caps to the MSI cap region.
+  // Triggered by a read to the 0xb0 range.
+  val msiWriter = new Area {
+    val func = Reg(UInt(2 bits))
+    val cap = Reg(UInt(2 bits))
+    val reg = Reg(UInt(2 bits)) init U(0)
+    val active = Reg(Bool) init False
 
-  val cfg_mgmt_addr = Reg(UInt(12 bits)) init U"12'x050"
-  val cfg_mgmt_data = Reg(Bits(32 bits)) init B"32'xffffffff"
-  val cfg_mgmt_write = Reg(Bool) init False
-  io.cfg_mgmt.function_number := B(0)
-  io.cfg_mgmt.addr := cfg_mgmt_addr(11 downto 2).asBits
-  io.cfg_mgmt.read := False
-  io.cfg_mgmt.write := cfg_mgmt_write
-  io.cfg_mgmt.write_data := cfg_mgmt_data
-  io.cfg_mgmt.byte_enable := B"4'b1111"
-  io.cfg_mgmt.debug_access := True
-  when (io.cfg_mgmt.read_write_done) {
-    cfg_mgmt_write := False
-  }
-
-  // We stall responses while still writing to cfg_mgmt.
-  // Only process the next one after cfg_mgmt_write has been deasserted for a cycle.
-  io.addr.ready := !cfg_mgmt_write
-
-  when (io.addr.fire) {
-    val nextStage = UInt(2 bits)
-    nextStage := stage
-    // Stage transitions
-    switch (io.addr.payload) {
-      is (U"12'x34") {
-        // Reading CapPtr in common header => starting list walk
-        nextStage := U(0)
-      }
-      is (U"12'x050", U"12'x054", U"12'x058", U"12'x05C") {
-        when (stage === U(0)) {
-          nextStage := U(1)
-        }
-        when (stage === U(2)) {
-          nextStage := U(3)
-        }
-      }
-      is (U"12'x0B0", U"12'x0B4", U"12'x0B8", U"12'x0BC") {
-        when (stage === U(1)) {
-          nextStage := U(2)
-        }
-        when (stage === U(3)) {
-          nextStage := U(0)
-        }
+    io.cfg_mgmt.function_number := func.resize(8 bits)
+    io.cfg_mgmt.addr := (U"8'x05" ## reg).asUInt
+    io.cfg_mgmt.read := False
+    // Deassert for a cycle after the done signal, then reassert if we're still active.
+    io.cfg_mgmt.write := Reg(Bool) init False setWhen(active) clearWhen(io.cfg_mgmt.read_write_done)
+    io.cfg_mgmt.write_data := reg.mux(
+      // Type, Len, Next, Vndr
+      0 -> capTypes(cap) ## B"8'x14" ## capNext(cap) ## B"8'x09",
+      // Padding x2, ID, BAR. Same for all caps.
+      1 -> B"16'xFFFF" ## B"8'x00" ## B"8'x02",
+      // Offset in BAR (LE)
+      2 -> capOffset(cap),
+      // Length in BAR (LE). Same for all caps.
+      3 -> B(0x1000),
+    )
+    io.cfg_mgmt.byte_enable := B"4'b1111"
+    io.cfg_mgmt.debug_access := True
+    when (io.cfg_mgmt.read_write_done) {
+      when (reg === U(3)) {
+        reg := U(0)
+        active := False
+      } otherwise {
+        reg := reg + 1
       }
     }
-    stage := nextStage
+  }
 
-    // Write cfg_mgmt (only in stages where 0x50 isn't accessed)
-    when (nextStage === U(0) || nextStage === U(2)) {
-      // Whether to write VIRTIO_PCI_CAP_ISR_CFG or VIRTIO_PCI_CAP_DEVICE_CFG
-      val writeIsr = (nextStage === U(0))
-      switch (io.addr.payload) {
-        is (U"12'x0B0") {
-          // Type, Len, Next, Vndr
-          cfg_mgmt_write := True
-          cfg_mgmt_addr := U"12'x050"
-          cfg_mgmt_data := Mux(writeIsr, B"32'x0314B009", B"32'x04140009")
-        }
-        is (U"12'x0B4") {
-          // Padding x2, ID, BAR
-          // Same for all caps.
-          cfg_mgmt_write := True
-          cfg_mgmt_addr := U"12'x054"
-          cfg_mgmt_data := B"32'xFFFF0002"
-        }
-        is (U"12'x0B8") {
-          // Offset in BAR (LE)
-          cfg_mgmt_write := True
-          cfg_mgmt_addr := U"12'x058"
-          cfg_mgmt_data := Mux(writeIsr, B"32'x00002000", B"32'x00003000")
-        }
-        is (U"12'x0BC") {
-          // Length in BAR (LE)
-          // Same for all caps.
-          cfg_mgmt_write := True
-          cfg_mgmt_addr := U"12'x05c"
-          cfg_mgmt_data := B"32'x00001000"
-        }
-      }
+  // We stall responses while the MSI writer is active.
+  io.addr.ready := !msiWriter.active
+
+  // PCI legacy config space - only for PFs
+  when (io.addr.fire && io.addr.payload.func < U(4)) {
+    msiWriter.func := io.addr.payload.func(1 downto 0)
+
+    val stage = stages(io.addr.payload.func(1 downto 0))
+
+    val in_b0_range = io.addr.payload.reg(9 downto 2) === U(0x0B)
+    val in_50_range = io.addr.payload.reg(9 downto 2) === U(0x05)
+
+    // Stage transitions
+    when (io.addr.payload.reg === U(12)) {
+      // Reading CapPtr in common header => start writing ISR cap at 0x50
+      stage := U"2'd0"
+      msiWriter.cap := U(1)
+      msiWriter.active := True
+    } elsewhen (in_50_range && stage === U"2'd0") {
+      // Reading ISR cap at 0x50 => start presenting notify cap at 0xb0
+      stage := U"2'd1"
+    } elsewhen (in_b0_range && stage === U"2'd1") {
+      // Reading notify cap at 0xb0 => start writing device cap at 0x50
+      stage := U"2'd2"
+      msiWriter.cap := U(3)
+      msiWriter.active := True
+    } elsewhen (in_50_range && stage === U"2'd2") {
+      // Reading device cap at 0x50 => start presenting common cap at 0xb0
+      stage := U"2'd3"
+    } elsewhen (in_b0_range && stage === U"2'd3") {
+      // Reading common cap at 0xb0 => start writing ISR cap at 0x50
+      stage := U"2'd0"
+      msiWriter.cap := U(1)
+      msiWriter.active := True
     }
 
     // Output value
-    io.value.valid := True
-    // Whether to present VIRTIO_PCI_CAP_COMMON_CFG or VIRTIO_PCI_CAP_NOTIFY_CFG
-    val presentCommon = (nextStage === U(0) || nextStage === U(3))
-    switch (io.addr.payload) {
-      is (U"12'x0C4") {
-        cfg_mgmt_data := B"32'x43434343"
-        cfg_mgmt_addr := U"12'x054"
-        cfg_mgmt_write := True
-      }
-      is (U"12'x0C8") {
-        cfg_mgmt_data := B"32'x44444444"
-        cfg_mgmt_addr := U"12'x058"
-        cfg_mgmt_write := True
-      }
-      is (U"12'x0CC") {
-        cfg_mgmt_data := B"32'x45454545"
-        cfg_mgmt_addr := U"12'x05C"
-        cfg_mgmt_write := True
-      }
-
-      is (U"12'x0B0") {
+    when (in_b0_range) {
+      io.value.valid := True
+      val presentCap = stage.mux(
+        0 -> U(0),
+        1 -> U(2),
+        2 -> U(2),
+        3 -> U(0),
+      )
+      io.value.payload := io.addr.payload.reg(1 downto 0).mux(
         // Type, Len, Next, Vndr
-        io.value.payload := Mux(presentCommon, B"32'x01105009", B"32'x02145009")
-      }
-      is (U"12'x0B4") {
-        // Padding x2, ID, BAR
-        // Same for all caps.
-        io.value.payload := B"32'xFFFF0002"
-      }
-      is (U"12'x0B8") {
+        0 -> capTypes(presentCap) ## capLen(presentCap) ## capNext(presentCap) ## B"8'x09",
+        // Padding x2, ID, BAR. Same for all caps.
+        1 -> B"32'xFFFF0002",
         // Offset in BAR (LE)
-        io.value.payload := Mux(presentCommon, B"32'x00000000", B"32'x00001000")
-      }
-      is (U"12'x0BC") {
-        // Length in BAR (LE)
-        // Same for all caps.
-        io.value.payload := B"32'x00001000"
-      }
-
-      // VIRTIO_PCI_CAP_COMMON_CFG
-      is (U"12'x480") {
-        // NextPtr (12b), Rev (4b), Vndr (16b)
-        io.value.payload := B"32'x4A01000B"
-      }
-      is (U"12'x484") {
-        // Len (12b), Rev (4b), Type (16b)
-        io.value.payload := B"32'x01410001"
-      }
-      is (U"12'x48C") {
-        // Offset in BAR (LE)
-        io.value.payload := B"32'x00000000"
-      }
-      // VIRTIO_PCI_CAP_NOTIFY_CFG
-      is (U"12'x4A0") {
-        // NextPtr (12b), Rev (4b), Vndr (16b)
-        io.value.payload := B"32'x4C01000B"
-      }
-      is (U"12'x4A4") {
-        // Len (12b), Rev (4b), Type (16b)
-        io.value.payload := B"32'x01810002"
-      }
-      is (U"12'x4AC") {
-        // Offset in BAR (LE)
-        io.value.payload := B"32'x00001000"
-      }
-      is (U"12'x4B4") {
-        // notify_off_multiplier (LE)
-        io.value.payload := B"32'x00000000"
-      }
-      // VIRTIO_PCI_CAP_ISR_CFG
-      is (U"12'x4C0") {
-        // NextPtr (12b), Rev (4b), Vndr (16b)
-        io.value.payload := B"32'x4E01000B"
-      }
-      is (U"12'x4C4") {
-        // Len (12b), Rev (4b), Type (16b)
-        io.value.payload := B"32'x01410003"
-      }
-      is (U"12'x4CC") {
-        // Offset in BAR (LE)
-        io.value.payload := B"32'x00002000"
-      }
-      // VIRTIO_PCI_CAP_DEVICE_CFG
-      is (U"12'x4E0") {
-        // NextPtr (12b), Rev (4b), Vndr (16b)
-        io.value.payload := B"32'x0001000B"
-      }
-      is (U"12'x4E4") {
-        // Len (12b), Rev (4b), Type (16b)
-        io.value.payload := B"32'x01410004"
-      }
-      is (U"12'x4EC") {
-        // Offset in BAR (LE)
-        io.value.payload := B"32'x00003000"
-      }
-
-      // Common
-      is (U"12'x488", U"12'x4A8", U"12'x4C8", U"12'x4E8") {
-        // Padding x2, ID, BAR
-        io.value.payload := B"32'xFFFF0002"
-      }
-      is (U"12'x490", U"12'x4B0", U"12'x4D0", U"12'x4F0") {
-        // Length in BAR (LE)
-        io.value.payload := B"32'x00001000"
-      }
+        2 -> capOffset(presentCap),
+        // Length in BAR (LE). Same for all caps.
+        3 -> B(0x1000),
+      )
     }
+  }
+
+  // PCIe config space
+  when (io.addr.fire && io.addr.payload.reg >= U(0x120) && io.addr.payload.reg < U(0x140)) {
+    val cap = io.addr.payload.reg(4 downto 3)
+    io.value.valid := True
+    io.value.payload := io.addr.payload.reg(2 downto 0).mux(
+      // NextPtr (12b), Rev (4b), Vndr (16b)
+      0 -> capNextExt(cap) ## B"4'x1" ## B"16'x000B",
+      // Len (12b), Rev (4b), Type (16b)
+      1 -> capLenExt(cap) ## B"4'x1" ## capTypes(cap).resize(16 bits),
+      // Padding x2, ID, BAR. Same for all caps.
+      2 -> B"32'xFFFF0002",
+      // Offset in BAR (LE)
+      3 -> capOffset(cap),
+      // Length in BAR (LE). Same for all caps.
+      4 -> B(0x1000),
+      default -> B(0),
+    )
   }
 }

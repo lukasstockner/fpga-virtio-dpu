@@ -236,8 +236,9 @@ case class PcieSystem(with_drp: Boolean, with_sniffer: Boolean, with_phy: Boolea
     val space = PcieConfigSpace()
     space.io.cfg_mgmt <> ip.io.cfg_mgmt
 
-    val addr = Flow(UInt(12 bits))
-    addr.payload := ip.io.cfg_ext.register_number.asUInt << 2
+    val addr = Flow(ConfigSpaceAddress())
+    addr.payload.reg := ip.io.cfg_ext.register_number
+    addr.payload.func := ip.io.cfg_ext.function_number
     addr.valid := ip.io.cfg_ext.read_received
     // Queue read requests until PcieConfigSpace can process them
     // (might be waiting for a cfg_mgmt write to finish).
