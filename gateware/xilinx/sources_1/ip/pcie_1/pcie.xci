@@ -23,7 +23,7 @@
         "PF0_AER_CAP_ECRC_GEN_AND_CHECK_CAPABLE": [ { "value": "false", "resolve_type": "user", "usage": "all" } ],
         "type1_membase_memlimit_enable": [ { "value": "Disabled", "resolve_type": "user", "enabled": false, "usage": "all" } ],
         "type1_prefetchable_membase_memlimit": [ { "value": "Disabled", "resolve_type": "user", "enabled": false, "usage": "all" } ],
-        "PF0_CLASS_CODE": [ { "value": "058000", "resolve_type": "user", "enabled": false, "usage": "all" } ],
+        "PF0_CLASS_CODE": [ { "value": "020000", "resolve_type": "user", "enabled": false, "usage": "all" } ],
         "PF0_DEVICE_ID": [ { "value": "1041", "value_src": "user", "resolve_type": "user", "usage": "all" } ],
         "PF0_DEV_CAP2_128B_CAS_ATOMIC_COMPLETER_SUPPORT": [ { "value": "false", "resolve_type": "user", "usage": "all" } ],
         "PF0_DEV_CAP2_32B_ATOMIC_COMPLETER_SUPPORT": [ { "value": "false", "resolve_type": "user", "usage": "all" } ],
@@ -115,7 +115,7 @@
         "pf1_sriov_bar5_scale": [ { "value": "Kilobytes", "resolve_type": "user", "enabled": false, "usage": "all" } ],
         "pf2_sriov_bar5_scale": [ { "value": "Kilobytes", "resolve_type": "user", "enabled": false, "usage": "all" } ],
         "pf3_sriov_bar5_scale": [ { "value": "Kilobytes", "resolve_type": "user", "enabled": false, "usage": "all" } ],
-        "pf0_class_code_sub": [ { "value": "80", "resolve_type": "user", "usage": "all" } ],
+        "pf0_class_code_sub": [ { "value": "00", "resolve_type": "user", "usage": "all" } ],
         "pf1_sriov_bar4_type": [ { "value": "N/A", "resolve_type": "user", "enabled": false, "usage": "all" } ],
         "pf2_sriov_bar4_type": [ { "value": "N/A", "resolve_type": "user", "enabled": false, "usage": "all" } ],
         "pf3_sriov_bar4_type": [ { "value": "N/A", "resolve_type": "user", "enabled": false, "usage": "all" } ],
@@ -164,8 +164,8 @@
         "pf3_bar2_scale": [ { "value": "Kilobytes", "resolve_type": "user", "enabled": false, "usage": "all" } ],
         "pf3_bar2_size": [ { "value": "16", "resolve_type": "user", "format": "long", "enabled": false, "usage": "all" } ],
         "pf3_bar4_type": [ { "value": "N/A", "resolve_type": "user", "enabled": false, "usage": "all" } ],
-        "pf0_base_class_menu": [ { "value": "Memory_controller", "resolve_type": "user", "usage": "all" } ],
-        "pf0_sub_class_interface_menu": [ { "value": "Other_memory_controller", "resolve_type": "user", "usage": "all" } ],
+        "pf0_base_class_menu": [ { "value": "Network_controller", "value_src": "user", "resolve_type": "user", "usage": "all" } ],
+        "pf0_sub_class_interface_menu": [ { "value": "Ethernet_controller", "value_src": "user", "resolve_type": "user", "usage": "all" } ],
         "pf1_sriov_bar0_scale": [ { "value": "Kilobytes", "resolve_type": "user", "enabled": false, "usage": "all" } ],
         "pf1_expansion_rom_enabled": [ { "value": "false", "resolve_type": "user", "enabled": false, "usage": "all" } ],
         "pf0_sriov_bar0_enabled": [ { "value": "false", "value_src": "user", "resolve_type": "user", "usage": "all" } ],
@@ -320,7 +320,7 @@
         "pf1_sriov_bar5_size": [ { "value": "2", "resolve_type": "user", "format": "long", "enabled": false, "usage": "all" } ],
         "pf0_ari_enabled": [ { "value": "true", "value_src": "user", "resolve_type": "user", "usage": "all" } ],
         "perf_level": [ { "value": "Extreme", "resolve_type": "user", "usage": "all" } ],
-        "pf0_class_code_base": [ { "value": "05", "resolve_type": "user", "usage": "all" } ],
+        "pf0_class_code_base": [ { "value": "02", "resolve_type": "user", "usage": "all" } ],
         "axisten_if_width": [ { "value": "128_bit", "value_src": "user", "resolve_type": "user", "usage": "all" } ],
         "pf0_sriov_bar4_enabled": [ { "value": "false", "resolve_type": "user", "usage": "all" } ],
         "pf1_sriov_bar0_type": [ { "value": "N/A", "resolve_type": "user", "enabled": false, "usage": "all" } ],
@@ -480,7 +480,7 @@
         "axisten_freq": [ { "value": "250", "value_src": "user", "resolve_type": "user", "usage": "all" } ],
         "aspm_support": [ { "value": "No_ASPM", "resolve_type": "user", "usage": "all" } ],
         "SRIOV_CAP_ENABLE_EXT": [ { "value": "false", "resolve_type": "user", "usage": "all" } ],
-        "cfg_fc_if": [ { "value": "true", "resolve_type": "user", "format": "bool", "usage": "all" } ],
+        "cfg_fc_if": [ { "value": "false", "value_src": "user", "resolve_type": "user", "format": "bool", "usage": "all" } ],
         "cfg_ext_if": [ { "value": "true", "resolve_type": "user", "format": "bool", "usage": "all" } ],
         "cfg_status_if": [ { "value": "true", "resolve_type": "user", "format": "bool", "usage": "all" } ],
         "per_func_status_if": [ { "value": "true", "resolve_type": "user", "format": "bool", "usage": "all" } ],
@@ -488,8 +488,8 @@
         "rcv_msg_if": [ { "value": "true", "value_src": "user", "resolve_type": "user", "format": "bool", "usage": "all" } ],
         "cfg_tx_msg_if": [ { "value": "false", "value_src": "user", "resolve_type": "user", "format": "bool", "usage": "all" } ],
         "cfg_ctl_if": [ { "value": "true", "resolve_type": "user", "format": "bool", "usage": "all" } ],
-        "tx_fc_if": [ { "value": "true", "resolve_type": "user", "format": "bool", "usage": "all" } ],
-        "en_pcie_drp": [ { "value": "true", "value_src": "user", "resolve_type": "user", "format": "bool", "usage": "all" } ],
+        "tx_fc_if": [ { "value": "false", "value_src": "user", "resolve_type": "user", "format": "bool", "usage": "all" } ],
+        "en_pcie_drp": [ { "value": "false", "value_src": "user", "resolve_type": "user", "format": "bool", "usage": "all" } ],
         "en_parity": [ { "value": "false", "resolve_type": "user", "usage": "all" } ],
         "en_pl_ifc": [ { "value": "false", "resolve_type": "user", "format": "bool", "usage": "all" } ],
         "en_pcie_conf": [ { "value": "false", "value_src": "user", "resolve_type": "user", "format": "bool", "usage": "all" } ],
@@ -517,7 +517,7 @@
         "mcap_enablement": [ { "value": "None", "resolve_type": "user", "usage": "all" } ],
         "mcap_fpga_bitstream_version": [ { "value": "00000000", "resolve_type": "user", "enabled": false, "usage": "all" } ],
         "enable_code": [ { "value": "0000", "resolve_type": "user", "usage": "all" } ],
-        "en_ext_ch_gt_drp": [ { "value": "true", "value_src": "user", "resolve_type": "user", "format": "bool", "usage": "all" } ],
+        "en_ext_ch_gt_drp": [ { "value": "false", "value_src": "user", "resolve_type": "user", "format": "bool", "usage": "all" } ],
         "ext_startup_primitive": [ { "value": "false", "resolve_type": "user", "format": "bool", "enabled": false, "usage": "all" } ],
         "en_gt_selection": [ { "value": "true", "value_src": "user", "resolve_type": "user", "format": "bool", "usage": "all" } ],
         "select_quad": [ { "value": "GTY_Quad_227", "resolve_type": "user", "usage": "all" } ],
@@ -642,8 +642,8 @@
         "qdma_tph_msix_brams_dis": [ { "value": "false", "resolve_type": "user", "format": "bool", "usage": "all" } ],
         "user_interface_signals": [ { "value": "false", "resolve_type": "user", "format": "bool", "usage": "all" } ],
         "link_training_signals": [ { "value": "false", "resolve_type": "user", "format": "bool", "usage": "all" } ],
-        "transmit_fc_interface": [ { "value": "false", "resolve_type": "user", "format": "bool", "usage": "all" } ],
-        "config_fc_interface": [ { "value": "false", "resolve_type": "user", "format": "bool", "usage": "all" } ],
+        "transmit_fc_interface": [ { "value": "false", "resolve_type": "user", "format": "bool", "enabled": false, "usage": "all" } ],
+        "config_fc_interface": [ { "value": "false", "resolve_type": "user", "format": "bool", "enabled": false, "usage": "all" } ],
         "config_status_interface": [ { "value": "false", "resolve_type": "user", "format": "bool", "usage": "all" } ],
         "config_mgmt_interface": [ { "value": "false", "resolve_type": "user", "format": "bool", "usage": "all" } ],
         "rx_mesg_interface": [ { "value": "false", "resolve_type": "user", "format": "bool", "usage": "all" } ],
@@ -714,7 +714,7 @@
         "PF0_BAR5_APERTURE_SIZE": [ { "value": "0x000", "resolve_type": "generated", "format": "bitString", "usage": "all" } ],
         "PF0_BAR5_CONTROL": [ { "value": "0x0", "resolve_type": "generated", "format": "bitString", "usage": "all" } ],
         "PF0_CAPABILITY_POINTER": [ { "value": "0x40", "resolve_type": "generated", "format": "bitString", "usage": "all" } ],
-        "PF0_CLASS_CODE": [ { "value": "0x058000", "resolve_type": "generated", "format": "bitString", "usage": "all" } ],
+        "PF0_CLASS_CODE": [ { "value": "0x020000", "resolve_type": "generated", "format": "bitString", "usage": "all" } ],
         "PF0_VENDOR_ID": [ { "value": "0x1AF4", "resolve_type": "generated", "format": "bitString", "usage": "all" } ],
         "PF0_DEVICE_ID": [ { "value": "0x1041", "resolve_type": "generated", "format": "bitString", "usage": "all" } ],
         "PF0_DEV_CAP2_128B_CAS_ATOMIC_COMPLETER_SUPPORT": [ { "value": "FALSE", "resolve_type": "generated", "usage": "all" } ],
@@ -989,9 +989,9 @@
         "PL_INTERFACE": [ { "value": "FALSE", "resolve_type": "generated", "usage": "all" } ],
         "PCIE_CONFIGURATION": [ { "value": "FALSE", "resolve_type": "generated", "usage": "all" } ],
         "CFG_STATUS_IF": [ { "value": "TRUE", "resolve_type": "generated", "usage": "all" } ],
-        "TX_FC_IF": [ { "value": "TRUE", "resolve_type": "generated", "usage": "all" } ],
+        "TX_FC_IF": [ { "value": "FALSE", "resolve_type": "generated", "usage": "all" } ],
         "CFG_EXT_IF": [ { "value": "TRUE", "resolve_type": "generated", "usage": "all" } ],
-        "CFG_FC_IF": [ { "value": "TRUE", "resolve_type": "generated", "usage": "all" } ],
+        "CFG_FC_IF": [ { "value": "FALSE", "resolve_type": "generated", "usage": "all" } ],
         "PER_FUNC_STATUS_IF": [ { "value": "TRUE", "resolve_type": "generated", "usage": "all" } ],
         "CFG_MGMT_IF": [ { "value": "TRUE", "resolve_type": "generated", "usage": "all" } ],
         "RCV_MSG_IF": [ { "value": "TRUE", "resolve_type": "generated", "usage": "all" } ],
@@ -1001,7 +1001,7 @@
         "PCIE_ID_IF": [ { "value": "FALSE", "resolve_type": "generated", "usage": "all" } ],
         "MSI_EN": [ { "value": "FALSE", "resolve_type": "generated", "usage": "all" } ],
         "MSIX_EN": [ { "value": "TRUE", "resolve_type": "generated", "usage": "all" } ],
-        "PCIE4_DRP": [ { "value": "TRUE", "resolve_type": "generated", "usage": "all" } ],
+        "PCIE4_DRP": [ { "value": "FALSE", "resolve_type": "generated", "usage": "all" } ],
         "DIS_GT_WIZARD": [ { "value": "FALSE", "resolve_type": "generated", "usage": "all" } ],
         "BMD_PIO_MODE": [ { "value": "FALSE", "resolve_type": "generated", "usage": "all" } ],
         "SRIOV_EXD_MODE": [ { "value": "FALSE", "resolve_type": "generated", "usage": "all" } ],
@@ -1030,7 +1030,7 @@
         "SYS_RESET_POLARITY": [ { "value": "0", "resolve_type": "generated", "format": "long", "usage": "all" } ],
         "MCAP_ENABLEMENT": [ { "value": "NONE", "resolve_type": "generated", "usage": "all" } ],
         "MCAP_FPGA_BITSTREAM_VERSION": [ { "value": "0x00000000", "resolve_type": "generated", "format": "bitString", "usage": "all" } ],
-        "EXT_CH_GT_DRP": [ { "value": "TRUE", "resolve_type": "generated", "usage": "all" } ],
+        "EXT_CH_GT_DRP": [ { "value": "FALSE", "resolve_type": "generated", "usage": "all" } ],
         "EN_GT_SELECTION": [ { "value": "TRUE", "resolve_type": "generated", "usage": "all" } ],
         "SELECT_QUAD": [ { "value": "GTY_Quad_227", "resolve_type": "generated", "usage": "all" } ],
         "silicon_revision": [ { "value": "Beta", "resolve_type": "generated", "usage": "all" } ],
@@ -1235,8 +1235,6 @@
         "pcie_rq_tag_av": [ { "direction": "out", "size_left": "3", "size_right": "0" } ],
         "pcie_rq_tag_vld0": [ { "direction": "out" } ],
         "pcie_rq_tag_vld1": [ { "direction": "out" } ],
-        "pcie_tfc_nph_av": [ { "direction": "out", "size_left": "3", "size_right": "0" } ],
-        "pcie_tfc_npd_av": [ { "direction": "out", "size_left": "3", "size_right": "0" } ],
         "pcie_cq_np_req": [ { "direction": "in", "size_left": "1", "size_right": "0", "driver_value": "1" } ],
         "pcie_cq_np_req_count": [ { "direction": "out", "size_left": "5", "size_right": "0" } ],
         "cfg_phy_link_down": [ { "direction": "out" } ],
@@ -1277,13 +1275,6 @@
         "cfg_msg_received": [ { "direction": "out" } ],
         "cfg_msg_received_data": [ { "direction": "out", "size_left": "7", "size_right": "0" } ],
         "cfg_msg_received_type": [ { "direction": "out", "size_left": "4", "size_right": "0" } ],
-        "cfg_fc_ph": [ { "direction": "out", "size_left": "7", "size_right": "0" } ],
-        "cfg_fc_pd": [ { "direction": "out", "size_left": "11", "size_right": "0" } ],
-        "cfg_fc_nph": [ { "direction": "out", "size_left": "7", "size_right": "0" } ],
-        "cfg_fc_npd": [ { "direction": "out", "size_left": "11", "size_right": "0" } ],
-        "cfg_fc_cplh": [ { "direction": "out", "size_left": "7", "size_right": "0" } ],
-        "cfg_fc_cpld": [ { "direction": "out", "size_left": "11", "size_right": "0" } ],
-        "cfg_fc_sel": [ { "direction": "in", "size_left": "2", "size_right": "0", "driver_value": "0" } ],
         "cfg_dsn": [ { "direction": "in", "size_left": "63", "size_right": "0", "driver_value": "0" } ],
         "cfg_bus_number": [ { "direction": "out", "size_left": "7", "size_right": "0" } ],
         "cfg_power_state_change_ack": [ { "direction": "in", "driver_value": "0" } ],
@@ -1329,20 +1320,6 @@
         "sys_clk": [ { "direction": "in", "driver_value": "0" } ],
         "sys_clk_gt": [ { "direction": "in", "driver_value": "0" } ],
         "sys_reset": [ { "direction": "in", "driver_value": "0" } ],
-        "ext_ch_gt_drpclk": [ { "direction": "out" } ],
-        "ext_ch_gt_drpaddr": [ { "direction": "in", "size_left": "39", "size_right": "0", "driver_value": "0" } ],
-        "ext_ch_gt_drpen": [ { "direction": "in", "size_left": "3", "size_right": "0", "driver_value": "0" } ],
-        "ext_ch_gt_drpdi": [ { "direction": "in", "size_left": "63", "size_right": "0", "driver_value": "0" } ],
-        "ext_ch_gt_drpwe": [ { "direction": "in", "size_left": "3", "size_right": "0", "driver_value": "0" } ],
-        "ext_ch_gt_drpdo": [ { "direction": "out", "size_left": "63", "size_right": "0" } ],
-        "ext_ch_gt_drprdy": [ { "direction": "out", "size_left": "3", "size_right": "0" } ],
-        "drp_rdy": [ { "direction": "out" } ],
-        "drp_do": [ { "direction": "out", "size_left": "15", "size_right": "0" } ],
-        "drp_clk": [ { "direction": "in", "driver_value": "1" } ],
-        "drp_en": [ { "direction": "in", "driver_value": "0" } ],
-        "drp_we": [ { "direction": "in", "driver_value": "0" } ],
-        "drp_addr": [ { "direction": "in", "size_left": "9", "size_right": "0", "driver_value": "0" } ],
-        "drp_di": [ { "direction": "in", "size_left": "15", "size_right": "0", "driver_value": "0" } ],
         "free_run_clock": [ { "direction": "in", "driver_value": "0" } ],
         "phy_rdy_out": [ { "direction": "out" } ]
       },
@@ -1487,20 +1464,6 @@
             "txp": [ { "physical_name": "pci_exp_txp" } ]
           }
         },
-        "pcie4_cfg_fc": {
-          "vlnv": "xilinx.com:interface:pcie_cfg_fc:1.0",
-          "abstraction_type": "xilinx.com:interface:pcie_cfg_fc_rtl:1.0",
-          "mode": "master",
-          "port_maps": {
-            "CPLD": [ { "physical_name": "cfg_fc_cpld" } ],
-            "CPLH": [ { "physical_name": "cfg_fc_cplh" } ],
-            "NPD": [ { "physical_name": "cfg_fc_npd" } ],
-            "NPH": [ { "physical_name": "cfg_fc_nph" } ],
-            "PD": [ { "physical_name": "cfg_fc_pd" } ],
-            "PH": [ { "physical_name": "cfg_fc_ph" } ],
-            "SEL": [ { "physical_name": "cfg_fc_sel" } ]
-          }
-        },
         "pcie4_cfg_mgmt": {
           "vlnv": "xilinx.com:display_pcie4:pcie4_cfg_mgmt:1.0",
           "abstraction_type": "xilinx.com:display_pcie4:pcie4_cfg_mgmt_rtl:1.0",
@@ -1641,28 +1604,6 @@
             "vf_tph_st_mode": [ { "physical_name": "cfg_vf_tph_st_mode" } ]
           }
         },
-        "pcie4_transmit_fc": {
-          "vlnv": "xilinx.com:interface:pcie3_transmit_fc:1.0",
-          "abstraction_type": "xilinx.com:interface:pcie3_transmit_fc_rtl:1.0",
-          "mode": "master",
-          "port_maps": {
-            "npd_av": [ { "physical_name": "pcie_tfc_npd_av" } ],
-            "nph_av": [ { "physical_name": "pcie_tfc_nph_av" } ]
-          }
-        },
-        "pcie4_drp": {
-          "vlnv": "xilinx.com:display_pcie4:pcie4_drp:1.0",
-          "abstraction_type": "xilinx.com:display_pcie4:pcie4_drp_rtl:1.0",
-          "mode": "slave",
-          "port_maps": {
-            "DADDR": [ { "physical_name": "drp_addr" } ],
-            "DEN": [ { "physical_name": "drp_en" } ],
-            "DI": [ { "physical_name": "drp_di" } ],
-            "DO": [ { "physical_name": "drp_do" } ],
-            "DRDY": [ { "physical_name": "drp_rdy" } ],
-            "DWE": [ { "physical_name": "drp_we" } ]
-          }
-        },
         "CLK.sys_clk": {
           "vlnv": "xilinx.com:signal:clock:1.0",
           "abstraction_type": "xilinx.com:signal:clock_rtl:1.0",
@@ -1728,22 +1669,9 @@
           "port_maps": {
             "RST": [ { "physical_name": "user_reset" } ]
           }
-        },
-        "pcie_ext_ch_gt": {
-          "vlnv": "xilinx.com:interface:drp:1.0",
-          "abstraction_type": "xilinx.com:interface:drp_rtl:1.0",
-          "mode": "slave",
-          "port_maps": {
-            "DADDR": [ { "physical_name": "ext_ch_gt_drpaddr" } ],
-            "DEN": [ { "physical_name": "ext_ch_gt_drpen" } ],
-            "DI": [ { "physical_name": "ext_ch_gt_drpdi" } ],
-            "DO": [ { "physical_name": "ext_ch_gt_drpdo" } ],
-            "DRDY": [ { "physical_name": "ext_ch_gt_drprdy" } ],
-            "DWE": [ { "physical_name": "ext_ch_gt_drpwe" } ]
-          }
         }
       }
     }
   },
-  "checksum": "8b25a7ab"
+  "checksum": "eceb001f"
 }

@@ -31,7 +31,7 @@ case class Done() extends Bundle {
 case class QSFP() extends Component {
   val io = new Bundle {
     val drp_bus = slave(bus.wishbone.Wishbone(30, 32))
-    val lane_clk = in port Bool() // 100Mhz! Re-config GTY IP if changed!
+    val lane_clk = in port Bool() // 100Mhz! Re-config GTY and PCIE IP if changed!
 
     val qsfp_refclk = in port DiffPair()
     val qsfp_rx = in port Vec.fill(4)(DiffPair())
@@ -67,12 +67,12 @@ case class QSFP() extends Component {
   nicPort.io.commands <> io.commands.nic
   nicPort.io.done <> io.done.nic
 
-  val pcie = new PcieSystem(true, true, true, 1 bits, 16384, 8);
+  val pcie = new PcieSystem(true, true, 1 bits, 16384, 8);
   pcie.io.slot_rx <> io.pcie_rx
   pcie.io.slot_tx <> io.pcie_tx
   pcie.io.slot_clk <> io.pcie_refclk
   pcie.io.slot_rst_n <> io.pcie_reset_n
-  pcie.io.drp_clk <> io.lane_clk
+  pcie.io.free_clk <> io.lane_clk
   pcie.io.status <> io.status.pcie
   pcie.io.commands.write_address_set <> io.commands.pcie_write_address_set
   pcie.io.dmaBus >> io.dma_bus
@@ -99,7 +99,7 @@ case class QSFP() extends Component {
   }
 
   // Mux DRP bus
-  val drpPorts = nicPort.io.drp ++ pcie.io.drp
+  val drpPorts = nicPort.io.drp
   val drpNativePorts = Vec.fill(drpPorts.length)(new Wishbone(io.drp_bus.config))
   for (i <- 0 until drpPorts.length) {
     val adapter = WishboneAdapter(drpNativePorts(i), drpPorts(i), true, true, false)

@@ -59,16 +59,6 @@ case class PcieCfgExt() extends Bundle {
     val read_data_valid = in port Bool()
 }
 
-case class PcieCfgCredits() extends Bundle {
-    val ph = out port Bits(8 bits)
-    val pd = out port Bits(12 bits)
-    val nph = out port Bits(8 bits)
-    val npd = out port Bits(12 bits)
-    val cplh = out port Bits(8 bits)
-    val cpld = out port Bits(12 bits)
-    val sel = in port Bits(3 bits)
-}
-
 case class PcieCfgMessages() extends Bundle {
     val received = out port Bool()
     val received_data = out port Bits(8 bits)
@@ -169,21 +159,6 @@ case class PcieRQControl() extends Bundle {
     val tag_av = out port Bits(4 bits) // Unused, CLIENT_TAG=0 only
     val tag_vld0 = out port Bool() // Unused, CLIENT_TAG=0 only
     val tag_vld1 = out port Bool() // Unused, 512b only
-}
-
-case class PcieTXFlowControl() extends Bundle {
-    val nph_av = out port Bits(4 bits)
-    val npd_av = out port Bits(4 bits)
-}
-
-case class PcieGtDrp(lanes: Int) extends Bundle {
-    val drpclk = out port Bool()
-    val drprdy = out port Bits(lanes bits)
-    val drpen = in port Bits(lanes bits)
-    val drpwe = in port Bits(lanes bits)
-    val drpaddr = in port Bits(10*lanes bits)
-    val drpdo = out port Bits(16*lanes bits)
-    val drpdi = in port Bits(16*lanes bits)
 }
 
 case class TLP[T <: Data](userType: HardType[T]) extends Bundle {
@@ -350,7 +325,7 @@ case class Drp() extends Bundle {
   _do.setPartialName("do")
 }
 
-case class PCIE4C(drpClockDomain: ClockDomain) extends BlackBox {
+case class PCIE4C() extends BlackBox {
   val io = new Bundle {
     val pci_exp_txn = out port Bits(4 bits)
     val pci_exp_txp = out port Bits(4 bits)
@@ -367,7 +342,7 @@ case class PCIE4C(drpClockDomain: ClockDomain) extends BlackBox {
 
     val phy_rdy_out = out port Bool()
 
-    val free_run_clock = (drpClockDomain != null) generate (in port Bool())
+    val free_run_clock = in port Bool()
 
     // Incoming requests from the link.
     val m_axis_cq = master(PcieAxiStream(TLP_CQ_User()))
@@ -389,19 +364,12 @@ case class PCIE4C(drpClockDomain: ClockDomain) extends BlackBox {
     // Responses to outgoing requests to the link.
     val m_axis_rc = master(PcieAxiStream(TLP_RC_User()))
 
-    val pcie_tfc = PcieTXFlowControl()
-
     val cfg = PcieCfg()
-    val cfg_fc = PcieCfgCredits()
     val cfg_msg = PcieCfgMessages()
     val cfg_mgmt = slave(PcieCfgMgmt())
     val cfg_ext = PcieCfgExt()
 
     val cfg_interrupt = PcieInterrupt()
-
-    val ext_ch_gt = (drpClockDomain != null) generate PcieGtDrp(4)
-
-    val drp = (drpClockDomain != null) generate Drp()
   }
 
   ClockDomainTag(this.clockDomain)(
@@ -413,22 +381,12 @@ case class PCIE4C(drpClockDomain: ClockDomain) extends BlackBox {
     io.m_axis_rc,
     io.pcie_cq,
     io.pcie_rq,
-    io.pcie_tfc,
     io.cfg,
-    io.cfg_fc,
     io.cfg_msg,
     io.cfg_mgmt,
     io.cfg_ext,
     io.cfg_interrupt,
-    //io.cfg_pm_aspm,
   )
-
-  if (drpClockDomain != null) {
-    ClockDomainTag(drpClockDomain)(
-      io.ext_ch_gt,
-      io.drp,
-    )
-  }
 
   noIoPrefix()
   setBlackBoxName("pcie")
