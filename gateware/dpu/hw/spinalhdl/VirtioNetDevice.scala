@@ -43,6 +43,10 @@ case class VirtioNetDevice(queueBits: BitCount, reassemblyPosBits: BitCount) ext
   val fsm = new StateMachine {
     val info = Reg(MessageInfo(reassemblyPosBits))
     val packetLen = Reg(UInt(14 bits))
+    // Min packet size is 60B (without FCS), so including the 12B header, we need at least five 32B fragments.
+    // For the packet to be valid, it must at least have a virtio-net and an L2 header (12B and 14B), so we must
+    // have at least two real fragments, so the most padding fragments we might need are three.
+    val packetPadFragments = Reg(UInt(2 bits))
     val init: State = new State with EntryPoint {
       whenIsActive {
         when (io.msg_queues_ready(0) && io.packets_rx.valid) {
@@ -135,18 +139,61 @@ case class VirtioNetDevice(queueBits: BitCount, reassemblyPosBits: BitCount) ext
         when (io.msg_read_req.fire) {
           goto(txData)
         }
+        // Packet must be at least 64B (incl. FCS), so pad if needed
+        packetLen := (info.readLen - U(12)).max(U(60)).resized
+        when (info.readLen > U(12 + 14 + 9216)) {
+          // Too long (max is 12B virtio header + 14 Eth header + 9216 MTU), drop
+          io.msg_read_req.valid := False
+          goto(txComplete)
+        } elsewhen (info.readLen < U(26)) {
+          // Too short, drop
+          io.msg_read_req.valid := False
+          goto(txComplete)
+        } elsewhen (info.readLen <= U(32)) {
+          packetPadFragments := U(3)
+        } elsewhen (info.readLen <= U(48)) {
+          packetPadFragments := U(2)
+        } elsewhen (info.readLen <= U(64)) {
+          packetPadFragments := U(1)
+        } otherwise {
+          packetPadFragments := U(0)
+        }
       }
     }
     val txData = new State {
       whenIsActive {
         // TODO: io.packets_tx.valid must remain asserted, check that it is
-        io.packets_tx.payload.fragment.length := (info.readLen - U(12)).resized
-        io.packets_tx.payload.fragment.data := io.msg_read_rsp.payload.fragment
-        io.packets_tx.payload.last := io.msg_read_rsp.payload.last
+        io.packets_tx.payload.fragment.length := packetLen
+        when (io.msg_read_rsp.payload.last && info.readLen(3 downto 0) =/= U(0)) {
+          // Mask off the non-read bytes, since we might be padding the packet so they could
+          // end up on the wire otherwise.
+          val mask = Bits(128 bits).setAll() |<< (info.readLen(3 downto 0) << 3)
+          io.packets_tx.payload.fragment.data := io.msg_read_rsp.payload.fragment & ~mask
+        } otherwise {
+          io.packets_tx.payload.fragment.data := io.msg_read_rsp.payload.fragment
+        }
+        io.packets_tx.payload.last := io.msg_read_rsp.payload.last && packetPadFragments === U(0)
         io.packets_tx.valid := io.msg_read_rsp.valid
         io.msg_read_rsp.ready := io.packets_tx.ready
+        when (io.msg_read_rsp.lastFire) {
+          when (packetPadFragments === U(0)) {
+            goto(txComplete)
+          } otherwise {
+            goto(txPad)
+          }
+        }
+      }
+    }
+    val txPad = new State {
+      whenIsActive {
+        io.packets_tx.payload.fragment.length := packetLen
+        io.packets_tx.payload.fragment.data := B(0)
+        io.packets_tx.payload.last := packetPadFragments === U(1)
+        io.packets_tx.valid := True
         when (io.packets_tx.lastFire) {
           goto(txComplete)
+        } elsewhen (io.packets_tx.fire) {
+          packetPadFragments := packetPadFragments - 1
         }
       }
     }
