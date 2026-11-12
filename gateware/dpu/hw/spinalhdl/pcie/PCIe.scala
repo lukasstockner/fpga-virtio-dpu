@@ -127,13 +127,15 @@ case class PcieSystem(with_drp: Boolean, with_sniffer: Boolean, with_phy: Boolea
   ip.io.cfg.ds_device_number := B"5'b0"
   ip.io.cfg.err_cor_in := False
   ip.io.cfg.err_uncor_in := False
-  ip.io.cfg.flr_done := B"4'b0"
   ip.io.cfg.hot_reset_in := False
   ip.io.cfg.link_training_enable := True
   ip.io.cfg.power_state_change_ack := False
   ip.io.cfg.req_pm_transition_l23_ready := False
-  ip.io.cfg.vf_flr_func_num := B"8'b0"
-  ip.io.cfg.vf_flr_done := False
+  val vfFLR = new ClockingArea(cdPcie) {
+    val vf = Counter(252).freeRun()
+    ip.io.cfg.vf_flr_func_num := vf.value + 4
+    ip.io.cfg.vf_flr_done := ip.io.cfg.vf_flr_in_process(vf.value)
+  }
 
   ip.io.cfg_interrupt.int := B"4'b0"
   ip.io.cfg_interrupt.pending := B"4'b0"
@@ -172,7 +174,8 @@ case class PcieSystem(with_drp: Boolean, with_sniffer: Boolean, with_phy: Boolea
 
   // Connect clock domains
   cdPcie.clock := ip.io.user_clk
-  cdPcie.reset := ip.io.user_reset
+  cdPcie.reset := ResetCtrl.asyncAssertSyncDeassert(ip.io.user_reset || ip.io.cfg.flr_in_process(0), cdPcie)
+  ip.io.cfg.flr_done := ip.io.cfg.flr_in_process
 
   if (with_drp) {
     cdDrp.clock := io.drp_clk

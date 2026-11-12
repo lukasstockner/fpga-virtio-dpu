@@ -121,7 +121,7 @@ case class PcieCfg() extends Bundle {
     val power_state_change_interrupt = out port Bool()
     val req_pm_transition_l23_ready = in port Bool()
     val vf_flr_in_process = out port Bits(252 bits)
-    val vf_flr_func_num = in port Bits(8 bits)
+    val vf_flr_func_num = in port UInt(8 bits)
     val vf_flr_done = in port Bool()
 }
 
