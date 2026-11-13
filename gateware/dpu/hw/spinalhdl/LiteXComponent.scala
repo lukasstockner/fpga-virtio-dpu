@@ -67,7 +67,7 @@ case class QSFP() extends Component {
   nicPort.io.commands <> io.commands.nic
   nicPort.io.done <> io.done.nic
 
-  val pcie = new PcieSystem(true, true, 1 bits, 16384, 8);
+  val pcie = new PcieSystem(true, true, 4 bits, 16384, 8);
   pcie.io.slot_rx <> io.pcie_rx
   pcie.io.slot_tx <> io.pcie_tx
   pcie.io.slot_clk <> io.pcie_refclk

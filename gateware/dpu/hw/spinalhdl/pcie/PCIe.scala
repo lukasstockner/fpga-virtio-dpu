@@ -193,7 +193,7 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, queueBits: BitCo
     bar.io.req << cqBus
     bar.io.rsp >> ccBus
 
-    val config = VirtioConfig(1 bits, 2)
+    val config = VirtioConfig(queueBits, 1 << queueBits.value, 8)
     bar.io.bus <> config.io.bus
 
     val queues = VirtioQueueHandler(queueBits, reassemblyBytes, descPerMessage)

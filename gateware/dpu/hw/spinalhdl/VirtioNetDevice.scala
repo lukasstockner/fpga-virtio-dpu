@@ -208,7 +208,7 @@ case class VirtioNetDevice(queueBits: BitCount, reassemblyPosBits: BitCount) ext
     }
     val txComplete = new State {
       whenIsActive {
-        io.msg_complete.payload := info.toCompletion(U(1), U(0))
+        io.msg_complete.payload := info.toCompletion(U(1, queueBits), U(0))
         io.msg_complete.valid := True
         when (io.msg_complete.fire) {
           goto (init)

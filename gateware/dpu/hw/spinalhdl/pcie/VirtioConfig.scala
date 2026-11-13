@@ -56,10 +56,9 @@ case class QueueQueryMultiplex[Q <: Data, R <: Data](reqType: HardType[Q], rspTy
   }
 }
 
-case class VirtioConfigCommon(queueBits: BitCount, numQueues: Int) extends Component {
+case class VirtioConfigCommon(queueBits: BitCount, numQueues: Int, numFunctions: Int) extends Component {
   val io = new Bundle {
-    // 64B -> 16 DW -> 4 bit address
-    val bus = slave(new Wishbone(WishboneConfig(4, 32, selWidth = 4)))
+    val bus = slave(new Wishbone(WishboneConfig(16, 32, selWidth = 4)))
 
     val queue_info_req = slave Stream (UInt(queueBits))
     val queue_info_rsp = master Flow (VirtioQueueInfo())
@@ -69,7 +68,9 @@ case class VirtioConfigCommon(queueBits: BitCount, numQueues: Int) extends Compo
   val isActive = io.bus.CYC & io.bus.STB
   val isWrite = io.bus.WE & io.bus.SEL.orR
 
-  val device_feature_select = Reg(UInt(32 bits)) init U(0)
+  val func = io.bus.ADR(15 downto 8).resize(BigInt(numFunctions-1).bitCount bits)
+
+  val device_feature_select = Vec.fill(numFunctions)(Reg(UInt(32 bits)) init U(0))
   // VIRTIO_NET_F_MTU(3)
   // VIRTIO_NET_F_MAC (5)
   // VIRTIO_NET_F_STATUS (16)
@@ -86,19 +87,19 @@ case class VirtioConfigCommon(queueBits: BitCount, numQueues: Int) extends Compo
   // VIRTIO_F_VERSION_1(32)
   // VIRTIO_F_RING_PACKED(34)
   val mandatory_features = Vec(B"32'b0", B"32'b101")
-  val driver_feature_select = Reg(UInt(32 bits)) init U(0)
-  val driver_features = Vec.fill(2)(Reg(Bits(32 bits)) init B(0))
-  val features_valid = (driver_features & mandatory_features) === mandatory_features
+  val driver_feature_select = Vec.fill(numFunctions)(Reg(UInt(32 bits)) init U(0))
+  val driver_features = Vec.fill(numFunctions)(Vec.fill(2)(Reg(Bits(32 bits)) init B(0)))
+  val features_valid = driver_features.map(f => (f & mandatory_features) === mandatory_features)
 
-  val config_msix_vector = Reg(UInt(16 bits)) init U"16'xFFFF"
-  val num_queues = U(numQueues).resize(16 bits)
+  val config_msix_vector = Vec.fill(numFunctions)(Reg(UInt(16 bits)) init U"16'xFFFF")
+  val num_queues = U(2).resize(16 bits) // TODO
 
-  val device_status = Reg(Bits(8 bits)) init B(0)
+  val device_status = Vec.fill(numFunctions)(Reg(Bits(8 bits)) init B(0))
   val config_generation = U"8'd0"
-  val queue_select_reg = Reg(UInt(16 bits)) init U(0)
+  val queue_select_reg = Vec.fill(numFunctions)(Reg(UInt(16 bits)) init U(0))
 
-  val queue_select = queue_select_reg.resize(BigInt(numQueues-1).bitLength)
-  val queue_select_valid = queue_select_reg < numQueues
+  val queue_select = queue_select_reg.map(_.resize(1 bits)) // TODO
+  val queue_select_valid = queue_select_reg.map(_ < 2) // TODO
 
   // Note on the timing here:
   // The reads are synchronous, so it takes a clock cycle for newly written data to appear, or for the
@@ -137,49 +138,49 @@ case class VirtioConfigCommon(queueBits: BitCount, numQueues: Int) extends Compo
 
   io.bus.DAT_MISO := B(0)
   io.bus.ACK := False
-  when (isActive) {
+  when (isActive && io.bus.ADR(15 downto 8) < U(numFunctions)) {
     io.bus.ACK := True
 
     // General fields
-    switch (io.bus.ADR) {
+    switch (io.bus.ADR(7 downto 0)) {
       is(U(0)) {
-        io.bus.DAT_MISO := device_feature_select.asBits
-        when (isWrite) { device_feature_select.assignFromBits(io.bus.DAT_MOSI) }
+        io.bus.DAT_MISO := device_feature_select(func).asBits
+        when (isWrite) { device_feature_select(func).assignFromBits(io.bus.DAT_MOSI) }
       }
       is(U(1)) {
-        switch(device_feature_select) {
+        switch(device_feature_select(func)) {
           is(U(0)) { io.bus.DAT_MISO := device_features(0) }
           is(U(1)) { io.bus.DAT_MISO := device_features(1) }
         }
       }
       is(U(2)) {
-        io.bus.DAT_MISO := driver_feature_select.asBits
-        when (isWrite) { driver_feature_select.assignFromBits(io.bus.DAT_MOSI) }
+        io.bus.DAT_MISO := driver_feature_select(func).asBits
+        when (isWrite) { driver_feature_select(func).assignFromBits(io.bus.DAT_MOSI) }
       }
       is(U(3)) {
-        switch(driver_feature_select) {
-          is(U(0)) { io.bus.DAT_MISO := driver_features(0) }
-          is(U(1)) { io.bus.DAT_MISO := driver_features(1) }
+        switch(driver_feature_select(func)) {
+          is(U(0)) { io.bus.DAT_MISO := driver_features(func)(0) }
+          is(U(1)) { io.bus.DAT_MISO := driver_features(func)(1) }
         }
         when (isWrite) {
-          switch(driver_feature_select) {
-            is(U(0)) { driver_features(0) := io.bus.DAT_MOSI }
-            is(U(1)) { driver_features(1) := io.bus.DAT_MOSI }
+          switch(driver_feature_select(func)) {
+            is(U(0)) { driver_features(func)(0) := io.bus.DAT_MOSI }
+            is(U(1)) { driver_features(func)(1) := io.bus.DAT_MOSI }
           }
         }
       }
       is(U(4)) {
-        io.bus.DAT_MISO := num_queues.asBits ## config_msix_vector.asBits
-        when (isWrite && io.bus.SEL(0)) { config_msix_vector.assignFromBits(io.bus.DAT_MOSI(15 downto 0)) }
+        io.bus.DAT_MISO := num_queues.asBits ## config_msix_vector(func).asBits
+        when (isWrite && io.bus.SEL(0)) { config_msix_vector(func).assignFromBits(io.bus.DAT_MOSI(15 downto 0)) }
       }
       is(U(5)) {
-        io.bus.DAT_MISO := queue_select_reg.asBits ## config_generation.asBits ## device_status.asBits
+        io.bus.DAT_MISO := queue_select_reg(func).asBits ## config_generation.asBits ## device_status(func).asBits
         when (isWrite && io.bus.SEL(0)) {
-          device_status.assignFromBits(io.bus.DAT_MOSI(7 downto 0))
-          when (!features_valid) { device_status(3) := False }
+          device_status(func).assignFromBits(io.bus.DAT_MOSI(7 downto 0))
+          when (!features_valid(func)) { device_status(func)(3) := False }
         }
         when (isWrite && io.bus.SEL(2)) {
-          queue_select_reg.assignFromBits(io.bus.DAT_MOSI(31 downto 16))
+          queue_select_reg(func).assignFromBits(io.bus.DAT_MOSI(31 downto 16))
         }
       }
       is(U(14)) {
@@ -191,46 +192,48 @@ case class VirtioConfigCommon(queueBits: BitCount, numQueues: Int) extends Compo
     }
 
     // Per-queue fields
-    when (queue_select_valid) {
-      switch (io.bus.ADR) {
+    when (queue_select_valid(func)) {
+      val queue_num = queue_select(func) + (func << 1) // TODO
+      switch (io.bus.ADR(7 downto 0)) {
         is(U(6)) {
-          val queue_size_read = queue_size.readWriteSync(queue_select, io.bus.DAT_MOSI(15 downto 0).asUInt, True, ConditionalContext.isTrue() & isWrite & io.bus.SEL(0), duringWrite = doRead)
-          val queue_msix_vector_read = queue_msix_vector.readWriteSync(queue_select, io.bus.DAT_MOSI(31 downto 16).asUInt, True, ConditionalContext.isTrue() & isWrite & io.bus.SEL(2), duringWrite = doRead)
+          val queue_size_read = queue_size.readWriteSync(queue_num, io.bus.DAT_MOSI(15 downto 0).asUInt, True, ConditionalContext.isTrue() & isWrite & io.bus.SEL(0), duringWrite = doRead)
+          val queue_msix_vector_read = queue_msix_vector.readWriteSync(queue_num, io.bus.DAT_MOSI(31 downto 16).asUInt, True, ConditionalContext.isTrue() & isWrite & io.bus.SEL(2), duringWrite = doRead)
           io.bus.DAT_MISO := queue_msix_vector_read ## queue_size_read
         }
         is(U(7)) {
-          io.bus.DAT_MISO := queue_notify_off ## Mux(queue_enable(queue_select), U"16'x1", U"16'x0")
+          io.bus.DAT_MISO := queue_notify_off ## Mux(queue_enable(queue_num), U"16'x1", U"16'x0")
           when (isWrite & io.bus.SEL(0)) {
-            queue_enable(queue_select) := io.bus.DAT_MOSI(0)
+            queue_enable(queue_num) := io.bus.DAT_MOSI(0)
           }
         }
         is(U(8)) {
-          io.bus.DAT_MISO := queue_desc_lo.readWriteSync(queue_select, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
+          io.bus.DAT_MISO := queue_desc_lo.readWriteSync(queue_num, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
         }
         is(U(9)) {
-          io.bus.DAT_MISO := queue_desc_hi.readWriteSync(queue_select, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
+          io.bus.DAT_MISO := queue_desc_hi.readWriteSync(queue_num, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
         }
         is(U(10)) {
-          io.bus.DAT_MISO := queue_driver_lo.readWriteSync(queue_select, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
+          io.bus.DAT_MISO := queue_driver_lo.readWriteSync(queue_num, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
         }
         is(U(11)) {
-          io.bus.DAT_MISO := queue_driver_hi.readWriteSync(queue_select, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
+          io.bus.DAT_MISO := queue_driver_hi.readWriteSync(queue_num, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
         }
         is(U(12)) {
-          io.bus.DAT_MISO := queue_device_lo.readWriteSync(queue_select, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
+          io.bus.DAT_MISO := queue_device_lo.readWriteSync(queue_num, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
         }
         is(U(13)) {
-          io.bus.DAT_MISO := queue_device_hi.readWriteSync(queue_select, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
+          io.bus.DAT_MISO := queue_device_hi.readWriteSync(queue_num, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
         }
       }
     }
+  } elsewhen (isActive) {
+    io.bus.ACK := True
   }
 }
 
 case class VirtioConfigNotify(queueBits: BitCount) extends Component {
   val io = new Bundle {
-    // 4B -> 1 DW -> no address needed
-    val bus = slave(new Wishbone(WishboneConfig(0, 32, selWidth = 4)))
+    val bus = slave(new Wishbone(WishboneConfig(16, 32, selWidth = 4)))
 
     val queue_kick = master Flow(UInt(queueBits))
   }
@@ -248,7 +251,7 @@ case class VirtioConfigNotify(queueBits: BitCount) extends Component {
 case class VirtioConfigISR() extends Component {
   val io = new Bundle {
     // 1B -> 1 DW -> no address needed
-    val bus = slave(new Wishbone(WishboneConfig(0, 32, selWidth = 4)))
+    val bus = slave(new Wishbone(WishboneConfig(16, 32, selWidth = 4)))
   }
 
   io.bus.DAT_MISO := B(0)
@@ -257,8 +260,7 @@ case class VirtioConfigISR() extends Component {
 
 case class VirtioConfigDeviceNet() extends Component {
   val io = new Bundle {
-    // 28B -> 7 DW -> 3 bit address
-    val bus = slave(new Wishbone(WishboneConfig(3, 32, selWidth = 4)))
+    val bus = slave(new Wishbone(WishboneConfig(16, 32, selWidth = 4)))
   }
 
   val mac = B"48'xb7b6b5b4b3b2"
@@ -278,7 +280,7 @@ case class VirtioConfigDeviceNet() extends Component {
   when (isActive) {
     io.bus.ACK := True
 
-    switch (io.bus.ADR) {
+    switch (io.bus.ADR(7 downto 0)) {
       is(U(0)) {
         io.bus.DAT_MISO := mac(31 downto 0)
       }
@@ -311,11 +313,8 @@ case class MsiXVector() extends Bundle {
 
 case class VirtioMsiX() extends Component {
   val io = new Bundle {
-    // 16B per vector, 4 vectors -> 64B -> 16DW -> 4 bit address
-    val bus_vec = slave(new Wishbone(WishboneConfig(4, 32, selWidth = 4)))
-
-    // 1 bit per vector, 16 vectors -> 2B -> 1DW -> no address needed
-    val bus_pba = slave(new Wishbone(WishboneConfig(0, 32, selWidth = 4)))
+    val bus_vec = slave(new Wishbone(WishboneConfig(16, 32, selWidth = 4)))
+    val bus_pba = slave(new Wishbone(WishboneConfig(16, 32, selWidth = 4)))
 
     val trigger = slave Flow(UInt(2 bits))
 
@@ -452,7 +451,7 @@ case class VirtioMsiX() extends Component {
   }
 }
 
-case class VirtioConfig(queueBits: BitCount, numQueues: Int) extends Component {
+case class VirtioConfig(queueBits: BitCount, numQueues: Int, numFunctions: Int) extends Component {
   val io = new Bundle {
     val bus = slave(new Wishbone(WishboneConfig(20, 32, selWidth = 4)))
 
@@ -475,14 +474,14 @@ case class VirtioConfig(queueBits: BitCount, numQueues: Int) extends Component {
     bus.CYC := master.CYC
     bus.STB := master.STB
     bus.WE := master.WE
-    bus.ADR := master.ADR.resized
+    bus.ADR := (master.ADR(19 downto 12) ## master.ADR(7 downto 0)).asUInt
     bus.DAT_MOSI := master.DAT_MOSI
     master.ACK := bus.ACK
     master.DAT_MISO := bus.DAT_MISO
     master
   }
 
-  val common = VirtioConfigCommon(queueBits, numQueues)
+  val common = VirtioConfigCommon(queueBits, numQueues, numFunctions)
   val notify_ = VirtioConfigNotify(queueBits)
   val isr = VirtioConfigISR()
   val device = VirtioConfigDeviceNet()
