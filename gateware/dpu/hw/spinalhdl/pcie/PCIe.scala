@@ -7,6 +7,8 @@ import spinal.core._
 import spinal.lib._
 import spinal.lib.bus.amba4.axilite._
 import spinal.lib.bus.amba4.axis._
+import spinal.lib.bus.wishbone.WishboneDecoder
+import spinal.lib.bus.misc.MaskMapping
 
 case class PCIeControl() extends Bundle {
   val write_address = UInt(32 bits)
@@ -49,8 +51,7 @@ case class PCIeStatus() extends Bundle {
 // The entire PCIe subsystem.
 // Default clock domain is cdSys, and the component defines an additional
 // clock domain for the PCIe user logic.
-case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, queueBits: BitCount, reassemblyBytes: Int, descPerMessage: Int) extends Component {
-  val reassemblyPosBits = BigInt(reassemblyBytes).bitLength bits
+case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) extends Component {
   val io = new Bundle {
     val slot_rx = with_phy generate (in port Vec.fill(4)(DiffPair()))
     val slot_tx = with_phy generate (out port Vec.fill(4)(DiffPair()))
@@ -65,19 +66,19 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, queueBits: BitCo
     val control = in port PCIeControl()
     val commands = in port PCIeCommands()
 
-    val msq_queues_ready = out port Bits(1 << queueBits.value bits)
-    val msg_complete = slave Stream (MessageCompleteReq(queueBits))
+    val msq_queues_ready = out port Bits(s.numQueues bits)
+    val msg_complete = slave Stream (MessageCompleteReq(s))
 
     // Channel to read message data
-    val msg_read_req = slave Stream (MessageReadReq(reassemblyPosBits))
+    val msg_read_req = slave Stream (MessageReadReq(s))
     val msg_read_rsp = master Stream (Fragment(Bits(128 bits)))
 
     // Channel to write message data
-    val msg_write = slave Stream(Fragment(MessageWriteReq(queueBits)))
+    val msg_write = slave Stream(Fragment(MessageWriteReq(s)))
 
     // Channel to resolve queue numbers to message info
-    val msg_info_req = slave Flow(UInt(queueBits))
-    val msg_info_rsp = master Stream(MessageInfo(reassemblyPosBits))
+    val msg_info_req = slave Flow(UInt(s.queueBits))
+    val msg_info_rsp = master Stream(MessageInfo(s))
   }
 
   val cdPcie = ClockDomain.internal("pcie")
@@ -97,11 +98,6 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, queueBits: BitCo
   ip.io.cfg.link_training_enable := True
   ip.io.cfg.power_state_change_ack := False
   ip.io.cfg.req_pm_transition_l23_ready := False
-  val vfFLR = new ClockingArea(cdPcie) {
-    val vf = Counter(252).freeRun()
-    ip.io.cfg.vf_flr_func_num := vf.value + 4
-    ip.io.cfg.vf_flr_done := ip.io.cfg.vf_flr_in_process(vf.value)
-  }
 
   ip.io.cfg_interrupt.int := B"4'b0"
   ip.io.cfg_interrupt.pending := B"4'b0"
@@ -140,8 +136,7 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, queueBits: BitCo
 
   // Connect clock domains
   cdPcie.clock := ip.io.user_clk
-  cdPcie.reset := ResetCtrl.asyncAssertSyncDeassert(ip.io.user_reset || ip.io.cfg.flr_in_process(0), cdPcie)
-  ip.io.cfg.flr_done := ip.io.cfg.flr_in_process
+  cdPcie.reset := ResetCtrl.asyncAssertSyncDeassert(ip.io.user_reset, cdPcie)
   ip.io.free_run_clock := io.free_clk
 
   // Connect AXI-Stream
@@ -193,20 +188,48 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, queueBits: BitCo
     bar.io.req << cqBus
     bar.io.rsp >> ccBus
 
-    val config = VirtioConfig(queueBits, 1 << queueBits.value, 8)
-    bar.io.bus <> config.io.bus
-
-    val queues = VirtioQueueHandler(queueBits, reassemblyBytes, descPerMessage)
+    val queues = VirtioQueues(s)
     queues.io.req >-> rqBus
     queues.io.rsp <-< rcBus
-    queues.io.msix_req << config.io.req
-    queues.io.msix_trigger >> config.io.msix_trigger
 
-    queues.io.queue_info_req >> config.io.queue_info_req
-    queues.io.queue_info_rsp << config.io.queue_info_rsp
-    queues.io.queue_enable := config.io.queue_enable
+    val config = VirtioConfig(s)
+    config.io.queue_info_req << queues.io.queue_info_req
+    config.io.queue_info_rsp >> queues.io.queue_info_rsp
+    config.io.queue_kick >> queues.io.queue_kick
+    config.io.queue_reset.ready := True // TODO
 
-    queues.io.queue_kick << config.io.queue_kick
+    val reset_vf = Counter(252)
+    ip.io.cfg.vf_flr_func_num := reset_vf.value + 4
+    ip.io.cfg.vf_flr_done := False
+    ip.io.cfg.flr_done := B(0)
+    config.io.func_reset.setIdle()
+    when (ip.io.cfg.vf_flr_in_process(reset_vf.value)) {
+      config.io.func_reset.valid := True
+      config.io.func_reset.payload := (reset_vf.value + 4).resized
+      when (config.io.func_reset.fire) {
+        ip.io.cfg.vf_flr_done := True
+        reset_vf.increment()
+      }
+    } otherwise {
+      reset_vf.increment()
+      when (ip.io.cfg.flr_in_process.orR) {
+        val func = OHToUInt(OHMasking.first(ip.io.cfg.flr_in_process))
+        config.io.func_reset.valid := True
+        config.io.func_reset.payload := func.resized
+        when (config.io.func_reset.fire) {
+          ip.io.cfg.flr_done(func) := True
+        }
+      }
+    }
+
+    val msix = VirtioMsiX(s)
+    msix.io.req >> queues.io.msix_req
+    msix.io.trigger << queues.io.msix_trigger
+
+    WishboneDecoder(bar.io.bus, List(
+      (config.io.bus, MaskMapping(0x00000, 0x00c00)),
+      (msix.io.bus, MaskMapping(0x00400, 0x00e00)),
+    ))
 
     queues.io.message_read_req << io.msg_read_req
     queues.io.message_read_rsp >> io.msg_read_rsp

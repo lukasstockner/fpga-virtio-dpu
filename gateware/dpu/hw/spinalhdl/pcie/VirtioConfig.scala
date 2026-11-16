@@ -6,16 +6,16 @@ import spinal.core._
 import spinal.lib._
 import spinal.lib.bus.wishbone._
 import spinal.lib.bus.misc.MaskMapping
-import spinal.lib.fsm.StateMachine
-import spinal.lib.fsm.State
-import spinal.lib.fsm.EntryPoint
+import spinal.lib.fsm._
 
 case class VirtioQueueInfo() extends Bundle {
+  val enabled = Bool()
   val size = UInt(16 bits)
   val msix_vector = UInt(16 bits)
   val desc = UInt(64 bits)
   val driver = UInt(64 bits)
   val device = UInt(64 bits)
+  val func = UInt(8 bits)
 }
 
 case class QueueQueryMultiplex[Q <: Data, R <: Data](reqType: HardType[Q], rspType: HardType[R], count: Int) extends Component {
@@ -56,50 +56,104 @@ case class QueueQueryMultiplex[Q <: Data, R <: Data](reqType: HardType[Q], rspTy
   }
 }
 
-case class VirtioConfigCommon(queueBits: BitCount, numQueues: Int, numFunctions: Int) extends Component {
-  val io = new Bundle {
-    val bus = slave(new Wishbone(WishboneConfig(16, 32, selWidth = 4)))
+case class VirtioFunctionConfig(s: Settings) extends Bundle {
+  val device_features = Vec(
+    // VIRTIO_NET_F_MTU(3)
+    // VIRTIO_NET_F_MAC (5)
+    // VIRTIO_NET_F_STATUS (16)
+    /* Reg(Bits(32 bits)) init */ B"32'b10000000000101000",
+    // VIRTIO_F_VERSION_1(32)
+    // VIRTIO_F_ACCESS_PLATFORM(33)
+    // VIRTIO_F_RING_PACKED(34)
+    // VIRTIO_F_IN_ORDER(35)
+    // VIRTIO_F_ORDER_PLATFORM(36)
+    // VIRTIO_F_SR_IOV(37)
+    // VIRTIO_F_NOTIFICATION_DATA(38)
+    // VIRTIO_NET_F_SPEED_DUPLEX(63)
+    /* Reg(Bits(32 bits)) init */ B"32'b10000000000000000000000001111111",
+  )
+  val mandatory_features = Vec(
+    // VIRTIO_F_VERSION_1(32)
+    // VIRTIO_F_RING_PACKED(34)
+    /* Reg(Bits(32 bits)) init */ B"32'b0",
+    /* Reg(Bits(32 bits)) init */ B"32'b101",
+  )
 
-    val queue_info_req = slave Stream (UInt(queueBits))
+  // Holds which device/driver feature range is currently exposed to the driver.
+  // Only 0 and 1 are valid, but we hold the full 32-bit value just in case.
+  val device_feature_select = Reg(UInt(32 bits)) init 0
+  val driver_feature_select = Reg(UInt(32 bits)) init 0
+
+  // Which features the driver has selected.
+  val driver_features = Vec.fill(2)(Reg(Bits(32 bits)) init 0)
+
+  // Whether the drivers' feature selection is valid.
+  val features_valid = (driver_features & mandatory_features) === mandatory_features
+
+  // How many queues the function has (read-only for driver).
+  val num_queues = Reg(UInt(16 bits)) init 2
+
+  // The current status of the device.
+  val device_status = Reg(Bits(8 bits)) init 0
+
+  // The current generation of the device-specific configuration.
+  val config_generation = U"8'd0"
+  // Which MSI-X vector is used for config updates (0xFFFF means no vector).
+  val config_msix_vector = Reg(UInt(16 bits)) init 0xFFFF
+
+  // Which queue is exposed to the driver.
+  val queue_select = Reg(UInt(16 bits)) init 0
+
+  // Offset into the global queue list (not exposed to the driver).
+  val queue_offset = Reg(UInt(s.queueBits)) init 0
+  // Global index of the selected queue.
+  val selected_queue = queue_offset + queue_select.resize(s.queueBits)
+  // Whether the selected queue is valid.
+  val queue_select_valid = queue_select < num_queues
+
+  val reset_pending = Reg(Bool) init True
+}
+
+case class VirtioQueueConfig(s: Settings) extends Bundle {
+  val size = UInt(16 bits)
+  val msix_vector = UInt(16 bits)
+  val desc = UInt(64 bits)
+  val driver = UInt(64 bits)
+  val device = UInt(64 bits)
+}
+
+case class VirtioConfig(s: Settings) extends Component {
+  val io = new Bundle {
+    val bus = slave(new Wishbone(WishboneConfig(20, 32, selWidth = 4)))
+
+    val queue_info_req = slave Stream (UInt(s.queueBits))
     val queue_info_rsp = master Flow (VirtioQueueInfo())
-    val queue_enable = out Bits(numQueues bits)
+
+    val queue_kick = master Flow(UInt(s.queueBits))
+
+    val func_reset = slave Stream (UInt(s.funcBits))
+    val queue_reset = master Stream (UInt(s.queueBits))
   }
 
-  val isActive = io.bus.CYC & io.bus.STB
-  val isWrite = io.bus.WE & io.bus.SEL.orR
+  io.queue_kick.setIdle()
+  io.queue_reset.setIdle()
 
-  val func = io.bus.ADR(15 downto 8).resize(BigInt(numFunctions-1).bitCount bits)
+  // Contains the device configuration of each function.
+  val function_infos = Vec.fill(s.numFunctions)(VirtioFunctionConfig(s))
+  for (i <- 0 until s.numFunctions) {
+    // TODO
+    function_infos(i).num_queues := 2
+    function_infos(i).queue_offset := U(2*i)
+  }
 
-  val device_feature_select = Vec.fill(numFunctions)(Reg(UInt(32 bits)) init U(0))
-  // VIRTIO_NET_F_MTU(3)
-  // VIRTIO_NET_F_MAC (5)
-  // VIRTIO_NET_F_STATUS (16)
-  // VIRTIO_F_VERSION_1(32)
-  // VIRTIO_F_ACCESS_PLATFORM(33)
-  // VIRTIO_F_RING_PACKED(34)
-  // VIRTIO_F_IN_ORDER(35)
-  // VIRTIO_F_ORDER_PLATFORM(36)
-  // VIRTIO_F_SR_IOV(37)
-  // VIRTIO_F_NOTIFICATION_DATA(38)
-  // VIRTIO_NET_F_SPEED_DUPLEX(63)
-  val device_features = Vec(B"32'b10000000000101000", B"32'b10000000000000000000000001111111")
-  // TODO: Relax?
-  // VIRTIO_F_VERSION_1(32)
-  // VIRTIO_F_RING_PACKED(34)
-  val mandatory_features = Vec(B"32'b0", B"32'b101")
-  val driver_feature_select = Vec.fill(numFunctions)(Reg(UInt(32 bits)) init U(0))
-  val driver_features = Vec.fill(numFunctions)(Vec.fill(2)(Reg(Bits(32 bits)) init B(0)))
-  val features_valid = driver_features.map(f => (f & mandatory_features) === mandatory_features)
-
-  val config_msix_vector = Vec.fill(numFunctions)(Reg(UInt(16 bits)) init U"16'xFFFF")
-  val num_queues = U(2).resize(16 bits) // TODO
-
-  val device_status = Vec.fill(numFunctions)(Reg(Bits(8 bits)) init B(0))
-  val config_generation = U"8'd0"
-  val queue_select_reg = Vec.fill(numFunctions)(Reg(UInt(16 bits)) init U(0))
-
-  val queue_select = queue_select_reg.map(_.resize(1 bits)) // TODO
-  val queue_select_valid = queue_select_reg.map(_ < 2) // TODO
+  // Mark functions for reset when requested, wait until done.
+  val waitingForReset = Reg(Bool) init False setWhen(io.func_reset.valid) clearWhen(io.func_reset.ready)
+  val funcBeingReset = Reg(UInt(s.funcBits))
+  when (io.func_reset.valid && !waitingForReset) {
+    funcBeingReset := io.func_reset.payload
+    function_infos(io.func_reset.payload).reset_pending := True
+  }
+  io.func_reset.ready := waitingForReset && !function_infos(funcBeingReset).reset_pending
 
   // Note on the timing here:
   // The reads are synchronous, so it takes a clock cycle for newly written data to appear, or for the
@@ -108,403 +162,244 @@ case class VirtioConfigCommon(queueBits: BitCount, numQueues: Int, numFunctions:
   // For the `QueueQueryChannel`s, it means we need to delay assertion of `ready` by one cycle to match
   // the data pipeline delay.
 
-  val queue_size = Mem(UInt(16 bits), numQueues).init((0 until numQueues).map(_ => U"16'x40"))
-  val queue_msix_vector = Mem(UInt(16 bits), numQueues).init((0 until numQueues).map(_ => U"16'xFFFF"))
-  val queue_enable = Reg(Bits(numQueues bits)) init B(0)
+  // Which function each queue belongs to (kept in sync by the function reset logic).
+  val queue_function = Vec.fill(s.numQueues)(Reg(UInt(s.funcBits)) init 0)
+  // Whether each queue is enabled (not part of queue_info for faster access).
+  val queue_enable = Reg(Bits(s.numQueues bits)) init B(0)
+  // Contains the queue configuration for each queue.
+  val queue_infos = Mem(VirtioQueueConfig(s), s.numQueues)
+
+  // Constant fields for the queue configurations.
   val queue_notify_off = B"16'x0000"
-
-  val queue_desc_lo = Mem(UInt(32 bits), numQueues)
-  val queue_desc_hi = Mem(UInt(32 bits), numQueues)
-  val queue_driver_lo = Mem(UInt(32 bits), numQueues)
-  val queue_driver_hi = Mem(UInt(32 bits), numQueues)
-  val queue_device_lo = Mem(UInt(32 bits), numQueues)
-  val queue_device_hi = Mem(UInt(32 bits), numQueues)
-
   val queue_notif_config_data = B"16'x0000"
   val queue_reset = B"16'x0000"
   val admin_queue_index = B"16'x0000"
   val admin_queue_num = B"16'x0000"
 
-  // Provide queue info to other modules
-  io.queue_enable := queue_enable
-  io.queue_info_req.ready := True
-  io.queue_info_rsp.valid := RegNext(io.queue_info_req.valid)
-  val req_queue = io.queue_info_req.payload
-  io.queue_info_rsp.payload.size := queue_size.readSync(req_queue)
-  io.queue_info_rsp.payload.msix_vector := queue_msix_vector.readSync(req_queue)
-  io.queue_info_rsp.payload.desc := (queue_desc_hi.readSync(req_queue) ## queue_desc_lo.readSync(req_queue)).asUInt
-  io.queue_info_rsp.payload.driver := (queue_driver_hi.readSync(req_queue) ## queue_driver_lo.readSync(req_queue)).asUInt
-  io.queue_info_rsp.payload.device := (queue_device_hi.readSync(req_queue) ## queue_device_lo.readSync(req_queue)).asUInt
+  // Provide queue info to other modules.
+  val queue_info_channel = new Area {
+    // Response is delayed by 1 cycle due to synchronous memory read.
+    io.queue_info_rsp.valid := RegNext(io.queue_info_req.valid)
+    io.queue_info_req.ready := True
 
-  io.bus.DAT_MISO := B(0)
-  io.bus.ACK := False
-  when (isActive && io.bus.ADR(15 downto 8) < U(numFunctions)) {
-    io.bus.ACK := True
+    val req_queue = io.queue_info_req.payload
+    val req_queue_info = queue_infos.readSync(req_queue)
 
-    // General fields
-    switch (io.bus.ADR(7 downto 0)) {
-      is(U(0)) {
-        io.bus.DAT_MISO := device_feature_select(func).asBits
-        when (isWrite) { device_feature_select(func).assignFromBits(io.bus.DAT_MOSI) }
-      }
-      is(U(1)) {
-        switch(device_feature_select(func)) {
-          is(U(0)) { io.bus.DAT_MISO := device_features(0) }
-          is(U(1)) { io.bus.DAT_MISO := device_features(1) }
-        }
-      }
-      is(U(2)) {
-        io.bus.DAT_MISO := driver_feature_select(func).asBits
-        when (isWrite) { driver_feature_select(func).assignFromBits(io.bus.DAT_MOSI) }
-      }
-      is(U(3)) {
-        switch(driver_feature_select(func)) {
-          is(U(0)) { io.bus.DAT_MISO := driver_features(func)(0) }
-          is(U(1)) { io.bus.DAT_MISO := driver_features(func)(1) }
-        }
-        when (isWrite) {
-          switch(driver_feature_select(func)) {
-            is(U(0)) { driver_features(func)(0) := io.bus.DAT_MOSI }
-            is(U(1)) { driver_features(func)(1) := io.bus.DAT_MOSI }
-          }
-        }
-      }
-      is(U(4)) {
-        io.bus.DAT_MISO := num_queues.asBits ## config_msix_vector(func).asBits
-        when (isWrite && io.bus.SEL(0)) { config_msix_vector(func).assignFromBits(io.bus.DAT_MOSI(15 downto 0)) }
-      }
-      is(U(5)) {
-        io.bus.DAT_MISO := queue_select_reg(func).asBits ## config_generation.asBits ## device_status(func).asBits
-        when (isWrite && io.bus.SEL(0)) {
-          device_status(func).assignFromBits(io.bus.DAT_MOSI(7 downto 0))
-          when (!features_valid(func)) { device_status(func)(3) := False }
-        }
-        when (isWrite && io.bus.SEL(2)) {
-          queue_select_reg(func).assignFromBits(io.bus.DAT_MOSI(31 downto 16))
-        }
-      }
-      is(U(14)) {
-        io.bus.DAT_MISO := queue_reset ## queue_notif_config_data
-      }
-      is(U(15)) {
-        io.bus.DAT_MISO := admin_queue_num ## admin_queue_index
-      }
-    }
-
-    // Per-queue fields
-    when (queue_select_valid(func)) {
-      val queue_num = queue_select(func) + (func << 1) // TODO
-      switch (io.bus.ADR(7 downto 0)) {
-        is(U(6)) {
-          val queue_size_read = queue_size.readWriteSync(queue_num, io.bus.DAT_MOSI(15 downto 0).asUInt, True, ConditionalContext.isTrue() & isWrite & io.bus.SEL(0), duringWrite = doRead)
-          val queue_msix_vector_read = queue_msix_vector.readWriteSync(queue_num, io.bus.DAT_MOSI(31 downto 16).asUInt, True, ConditionalContext.isTrue() & isWrite & io.bus.SEL(2), duringWrite = doRead)
-          io.bus.DAT_MISO := queue_msix_vector_read ## queue_size_read
-        }
-        is(U(7)) {
-          io.bus.DAT_MISO := queue_notify_off ## Mux(queue_enable(queue_num), U"16'x1", U"16'x0")
-          when (isWrite & io.bus.SEL(0)) {
-            queue_enable(queue_num) := io.bus.DAT_MOSI(0)
-          }
-        }
-        is(U(8)) {
-          io.bus.DAT_MISO := queue_desc_lo.readWriteSync(queue_num, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
-        }
-        is(U(9)) {
-          io.bus.DAT_MISO := queue_desc_hi.readWriteSync(queue_num, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
-        }
-        is(U(10)) {
-          io.bus.DAT_MISO := queue_driver_lo.readWriteSync(queue_num, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
-        }
-        is(U(11)) {
-          io.bus.DAT_MISO := queue_driver_hi.readWriteSync(queue_num, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
-        }
-        is(U(12)) {
-          io.bus.DAT_MISO := queue_device_lo.readWriteSync(queue_num, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
-        }
-        is(U(13)) {
-          io.bus.DAT_MISO := queue_device_hi.readWriteSync(queue_num, io.bus.DAT_MOSI.asUInt, True, ConditionalContext.isTrue() && isWrite).asBits
-        }
-      }
-    }
-  } elsewhen (isActive) {
-    io.bus.ACK := True
-  }
-}
-
-case class VirtioConfigNotify(queueBits: BitCount) extends Component {
-  val io = new Bundle {
-    val bus = slave(new Wishbone(WishboneConfig(16, 32, selWidth = 4)))
-
-    val queue_kick = master Flow(UInt(queueBits))
+    io.queue_info_rsp.payload.enabled := RegNext(queue_enable(req_queue))
+    io.queue_info_rsp.payload.size := req_queue_info.size
+    io.queue_info_rsp.payload.msix_vector := req_queue_info.msix_vector
+    io.queue_info_rsp.payload.desc := req_queue_info.desc
+    io.queue_info_rsp.payload.driver := req_queue_info.driver
+    io.queue_info_rsp.payload.device := req_queue_info.device
+    io.queue_info_rsp.payload.func := RegNext(queue_function(req_queue).resize(8 bits))
   }
 
-  io.bus.DAT_MISO := B(0)
-  io.bus.ACK := io.bus.CYC & io.bus.STB
+  val queue_info_port = new Area {
+    val write = VirtioQueueConfig(s).assignDontCare()
+    // Maps field indices to byte positions in VirtioQueueConfig
+    val write_mask = Bits(14 bits).assignDontCare()
+    val addr = UInt(s.queueBits).assignDontCare()
+    val write_en = Bool().assignDontCare()
 
-  // Might be 2- or 4-byte, depending on whether VIRTIO_F_NOTIFICATION_DATA was negotiated.
-  // Can just check io.bus.SEL here to find out, but we don't use the extended data anyways at the moment.
+    val active_bus = Bool()
+    val active_reset = Bool()
 
-  io.queue_kick.valid := io.bus.ACK
-  io.queue_kick.payload := io.bus.DAT_MOSI(queueBits.value-1 downto 0).asUInt
-}
-
-case class VirtioConfigISR() extends Component {
-  val io = new Bundle {
-    // 1B -> 1 DW -> no address needed
-    val bus = slave(new Wishbone(WishboneConfig(16, 32, selWidth = 4)))
+    active_bus := False
+    active_reset := False
+    val read = queue_infos.readWriteSync(addr, write, active_bus || active_reset, write_en, write_mask)
   }
 
-  io.bus.DAT_MISO := B(0)
-  io.bus.ACK := io.bus.CYC & io.bus.STB
-}
 
-case class VirtioConfigDeviceNet() extends Component {
-  val io = new Bundle {
-    val bus = slave(new Wishbone(WishboneConfig(16, 32, selWidth = 4)))
-  }
+  // Handle the IO bus.
+  val bus = new Area {
+    val isActive = io.bus.CYC & io.bus.STB
+    val isWrite = io.bus.WE & io.bus.SEL.orR
+    io.bus.DAT_MISO := B(0)
+    // Because we read the queue info synchronously from a memory, we need to wait
+    // a cycle for it to be valid.
+    // Other fields will be set immediately, but since the bus will hold the address
+    // until we ACK it, that's not an issue.
+    io.bus.ACK := RegNext(isActive)
 
-  val mac = B"48'xb7b6b5b4b3b2"
-  val status = B"16'b01"  // VIRTIO_NET_S_LINK_UP
-  val max_virtqueue_pairs = U"16'd1"
-  val mtu = U"16'd9216"
-  val speed = U"32'd40000"  // 40GbE
-  val duplex = B"8'x01"  // Full duplex
-  val rss_max_key_size = U"8'd0"
-  val rss_max_indirection_table_length = U"16'd0"
-  val supported_hash_types = B"32'd0"
-  val supported_tunnel_types = B"32'd0"
+    val function = io.bus.ADR(19 downto 12)
+    val cap = io.bus.ADR(11 downto 8)
+    val field = io.bus.ADR(7 downto 0)
+    val funcValid = function < U(s.numFunctions)
+    val funcInfo = function_infos(function.resize(s.funcBits))
+    when (isActive && funcValid && cap === 0) {
+      // VIRTIO_PCI_CAP_COMMON_CFG region.
+      queue_info_port.active_bus := True
+      queue_info_port.addr := funcInfo.selected_queue
+      queue_info_port.write_en := isWrite
 
-  val isActive = io.bus.CYC & io.bus.STB
-  io.bus.DAT_MISO := B(0)
-  io.bus.ACK := False
-  when (isActive) {
-    io.bus.ACK := True
+      // Handle reads
+      io.bus.DAT_MISO := field.mux(
+        default -> B(0),
+        // Per-function fields
+        0 -> funcInfo.device_feature_select.asBits,
+        1 -> funcInfo.device_feature_select.mux(
+          0 -> funcInfo.device_features(0),
+          1 -> funcInfo.device_features(1),
+          default -> B(0),
+        ),
+        2 -> funcInfo.driver_feature_select.asBits,
+        3 -> funcInfo.driver_feature_select.mux(
+          0 -> funcInfo.driver_features(0),
+          1 -> funcInfo.driver_features(1),
+          default -> B(0),
+        ),
+        4 -> funcInfo.num_queues ## funcInfo.config_msix_vector,
+        5 -> funcInfo.queue_select ## funcInfo.config_generation ## funcInfo.device_status,
+        14 -> queue_reset ## queue_notif_config_data,
+        15 -> admin_queue_num ## admin_queue_index,
+        // Per-queue fields
+        6 -> queue_info_port.read.msix_vector ## queue_info_port.read.size,
+        7 -> queue_notify_off ## B"15'b0" ## queue_enable(funcInfo.selected_queue),
+        8 -> queue_info_port.read.desc(31 downto 0).asBits,
+        9 -> queue_info_port.read.desc(63 downto 32).asBits,
+        10 -> queue_info_port.read.driver(31 downto 0).asBits,
+        11 -> queue_info_port.read.driver(63 downto 32).asBits,
+        12 -> queue_info_port.read.device(31 downto 0).asBits,
+        13 -> queue_info_port.read.device(63 downto 32).asBits,
+      )
 
-    switch (io.bus.ADR(7 downto 0)) {
-      is(U(0)) {
-        io.bus.DAT_MISO := mac(31 downto 0)
+      // Handle function writes
+      when (!isWrite) {
+        // Nothing to do
+      } elsewhen (field === 0) {
+        funcInfo.device_feature_select := io.bus.DAT_MOSI.asUInt
+      } elsewhen (field === 2) {
+        funcInfo.driver_feature_select := io.bus.DAT_MOSI.asUInt
+      } elsewhen (field === 3 && funcInfo.driver_feature_select === 0) {
+        funcInfo.driver_features(0) := io.bus.DAT_MOSI
+      } elsewhen (field === 3 && funcInfo.driver_feature_select === 1) {
+        funcInfo.driver_features(1) := io.bus.DAT_MOSI
+      } elsewhen (field === 4 && io.bus.SEL(0)) {
+        funcInfo.config_msix_vector := io.bus.DAT_MOSI(15 downto 0).asUInt
+      } elsewhen (field === 5 && io.bus.SEL(0)) {
+        when (io.bus.DAT_MOSI(7 downto 0) === B(0)) {
+          funcInfo.device_status := B"8'x40"
+          funcInfo.reset_pending := True
+        } otherwise {
+          funcInfo.device_status := io.bus.DAT_MOSI(7 downto 0)
+        }
+        // Reject FEATURES_OK if they aren't.
+        when (!funcInfo.features_valid) {
+          funcInfo.device_status(3) := False
+        }
+      } elsewhen (field === 5 && io.bus.SEL(2)) {
+        funcInfo.queue_select := io.bus.DAT_MOSI(31 downto 16).asUInt
+      } elsewhen (field === 7 && io.bus.SEL(0)) {
+        queue_enable(funcInfo.selected_queue) := io.bus.DAT_MOSI(0)
       }
-      is(U(1)) {
-        io.bus.DAT_MISO := status ## mac(47 downto 32)
-      }
-      is(U(2)) {
-        io.bus.DAT_MISO := mtu ## max_virtqueue_pairs
-      }
-      is(U(3)) {
-        io.bus.DAT_MISO := speed.asBits
-      }
-      is(U(4)) {
-        io.bus.DAT_MISO := rss_max_indirection_table_length ## rss_max_key_size ## duplex
-      }
-      is(U(5)) {
-        io.bus.DAT_MISO := supported_hash_types
-      }
-      is(U(6)) {
-        io.bus.DAT_MISO := supported_tunnel_types
-      }
-    }
-  }
-}
 
-case class MsiXVector() extends Bundle {
-  val addr = UInt(64 bits)
-  val data = UInt(32 bits)
-}
+      // Handle queue writes
+      queue_info_port.write.size := io.bus.DAT_MOSI(15 downto 0).asUInt
+      queue_info_port.write.msix_vector := io.bus.DAT_MOSI(31 downto 16).asUInt
+      queue_info_port.write.desc := (io.bus.DAT_MOSI ## io.bus.DAT_MOSI).asUInt
+      queue_info_port.write.driver := (io.bus.DAT_MOSI ## io.bus.DAT_MOSI).asUInt
+      queue_info_port.write.device := (io.bus.DAT_MOSI ## io.bus.DAT_MOSI).asUInt
+      // Per Virtio spec, field access must be in native size, so we don't need to care
+      // about byte-level selects here.
+      queue_info_port.write_mask(0) := field === 6 && io.bus.SEL(0)
+      queue_info_port.write_mask(1) := field === 6 && io.bus.SEL(2)
+      queue_info_port.write_mask(13 downto 2).subdivideIn(2 bits) := Vec((8 to 13).map(i => (field === U(i)) #* 2))
+    } elsewhen (isActive && funcValid && cap === 1) {
+      // VIRTIO_PCI_CAP_NOTIFY_CFG region.
+      // Might be 2- or 4-byte, depending on whether VIRTIO_F_NOTIFICATION_DATA was negotiated.
+      // Can just check io.bus.SEL here to find out, but we don't use the extended data anyways at the moment.
+      io.queue_kick.valid := isWrite && field === U(0)
+      io.queue_kick.payload := funcInfo.queue_offset + io.bus.DAT_MOSI.asUInt.resize(s.queueBits)
+    } elsewhen (isActive && funcValid && cap === 2) {
+      // VIRTIO_PCI_CAP_ISR_CFG region.
+      // Nothing to do here.
+    } elsewhen (isActive && funcValid && cap === 3) {
+      // VIRTIO_PCI_CAP_DEVICE_CFG region.
+      val mac = function ## B"40'xb6b5b4b3b2"
+      val status = B"16'b01"  // VIRTIO_NET_S_LINK_UP
+      val max_virtqueue_pairs = U"16'd1"
+      val mtu = U"16'd9216"
+      val speed = U"32'd40000"  // 40GbE
+      val duplex = B"8'x01"  // Full duplex
+      val rss_max_key_size = U"8'd0"
+      val rss_max_indirection_table_length = U"16'd0"
+      val supported_hash_types = B"32'd0"
+      val supported_tunnel_types = B"32'd0"
 
-case class VirtioMsiX() extends Component {
-  val io = new Bundle {
-    val bus_vec = slave(new Wishbone(WishboneConfig(16, 32, selWidth = 4)))
-    val bus_pba = slave(new Wishbone(WishboneConfig(16, 32, selWidth = 4)))
-
-    val trigger = slave Flow(UInt(2 bits))
-
-    val req = master Stream (Fragment(TLP(TLP_RQ_User())))
-  }
-
-  io.req.setIdle()
-
-  val addr = Vec.fill(4)(Reg(UInt(64 bits)) init U(0))
-  val data = Vec.fill(4)(Reg(Bits(32 bits)) init B(0))
-  val mask = Vec.fill(4)(Reg(Bool()) init True)
-  val pba = Vec.fill(4)(Reg(Bool()) init False)
-
-  val isActive = io.bus_vec.CYC & io.bus_vec.STB
-  val isWrite = io.bus_vec.WE & io.bus_vec.SEL.orR
-  val field = io.bus_vec.ADR(1 downto 0)
-  val vector = io.bus_vec.ADR(3 downto 2)
-  io.bus_vec.DAT_MISO := B(0)
-  io.bus_vec.ACK := False
-  when (isActive) {
-    io.bus_vec.ACK := True
-    switch (field) {
-      is(U(0)) {
-        io.bus_vec.DAT_MISO := addr(vector)(31 downto 0).asBits
-        when (isWrite) { addr(vector)(31 downto 0) := io.bus_vec.DAT_MOSI.asUInt }
-      }
-      is(U(1)) {
-        io.bus_vec.DAT_MISO := addr(vector)(63 downto 32).asBits
-        when (isWrite) { addr(vector)(63 downto 32) := io.bus_vec.DAT_MOSI.asUInt }
-      }
-      is(U(2)) {
-        io.bus_vec.DAT_MISO := data(vector)
-        when (isWrite) { data(vector) := io.bus_vec.DAT_MOSI }
-      }
-      is(U(3)) {
-        io.bus_vec.DAT_MISO := B"31'b0" ## mask(vector)
-        when (isWrite) { mask(vector) := io.bus_vec.DAT_MOSI(0) }
-      }
+      io.bus.DAT_MISO := field.mux(
+        default -> B(0),
+        0 -> mac(31 downto 0),
+        1 -> status ## mac(47 downto 32),
+        2 -> mtu ## max_virtqueue_pairs,
+        3 -> speed.asBits,
+        4 -> rss_max_indirection_table_length ## rss_max_key_size ## duplex,
+        5 -> supported_hash_types,
+        6 -> supported_tunnel_types,
+      )
     }
   }
 
-  io.bus_pba.DAT_MISO := pba.asBits.resized
-  io.bus_pba.ACK := False
-
-  when (io.bus_pba.CYC & io.bus_pba.STB) {
-    when (io.bus_pba.SEL(0)) {
-      pba.assignFromBits(io.bus_pba.DAT_MOSI.resized)
-    }
-    io.bus_pba.ACK := True
-  }
-
-  // Make sure we handle triggers even while sending another interrupt.
-  val fireCtr = Vec.fill(4)(Reg(UInt(6 bits)) init U(0))
-  val fireTimer = Vec.fill(4)(Reg(UInt(10 bits)) init U(0))
-  when (io.trigger.fire) {
-    pba(io.trigger.payload) := True
-    when (!fireCtr(io.trigger.payload).andR) {
-      fireCtr(io.trigger.payload) := fireCtr(io.trigger.payload) + 1
-    }
-  }
-  fireTimer.zip(pba).foreach{case (timer, pending) => when (pending && !timer.andR) {timer := timer + 1}}
-
-  // Interrupts may be deferred while the vector is masked, and must be send once the vector is unmasked.
-  // Therefore, whenever we have pending & ~mask, we want to send an interrupt.
-  // This is also a convenient way to handle incoming interrupt triggers while we're busy sending another -
-  // just set PBA, so we'll do it later.
-  val pending = pba.asBits & ~mask.asBits & (fireCtr.map(_.andR).asBits | fireTimer.map(_.andR).asBits)
-
-  val fsm = new StateMachine {
-    val vector = Reg(UInt(2 bits))
-
-    // Entry point state: Wait for an interrupt to be pending.
-    val idle = new State with EntryPoint {
+  val device_reset = new StateMachine {
+    val func = Reg(UInt(s.funcBits))
+    val idle: State = new State with EntryPoint {
       whenIsActive {
+        val pending = function_infos.map(_.reset_pending)
         when (pending.orR) {
-          val selected = OHToUInt(OHMasking.first(pending))
-          vector := selected
-          pba(selected) := False
-          fireCtr(selected).setAllTo(False)
-          fireTimer(selected).setAllTo(False)
-          goto(sendHeader)
+          func := OHToUInt(OHMasking.first(pending))
+          goto(resetFunc)
         }
       }
     }
-    // Send the first fragment of the MSI-X write (contains the header).
-    val sendHeader = new State {
+    val queue = Reg(UInt(s.queueBits))
+    val resetFunc = new State {
       whenIsActive {
-        val desc = PcieRQDescriptor()
-        desc.addressType := B"2'b00"
-        desc.addressDW := addr(vector)(63 downto 2)
-        desc.dwordCount := U(1)
-        desc.reqType := B"4'b0001"
-        desc.poisoned := False
-        desc.requesterFunc := U(0)
-        desc.requesterBus := U(0)
-        desc.requesterIdEnable := False
-        desc.tag := U(4)
-        desc.completerFunc := U(0)
-        desc.completerBus := U(0)
-        desc.tc := B(0)
-        desc.attrs.noSnoop := False
-        desc.attrs.idBasedOrdering := False
-        // Interrupts must obey ordering, otherwise they might overtake data writes before them.
-        desc.attrs.relaxedOrdering := False
-        desc.forceECRC := False
-
-        io.req.valid := True
-        io.req.payload.last := False
-        io.req.payload.fragment.data := desc.asBits
-        io.req.payload.fragment.keep_dw := B"4'b1111"
-        io.req.payload.fragment.user.first_be := B"4'b1111"
-        io.req.payload.fragment.user.last_be := B"4'b0000"
-
-        when(io.req.fire) {
-          goto(sendData)
-        }
+        function_infos(func).device_feature_select := U"32'd0"
+        function_infos(func).driver_feature_select := U"32'd0"
+        function_infos(func).driver_features.foreach(_ := B"32'b0")
+        function_infos(func).device_status := B"8'x40"
+        function_infos(func).config_msix_vector := U"16'xFFFF"
+        function_infos(func).queue_select := U"16'd0"
+        function_infos(func).reset_pending := True
+        queue := function_infos(func).queue_offset
+        goto(resetQueueInfo)
       }
     }
-    // Send the second fragment of the MSI-X write (contains the data).
-    val sendData: State = new State {
+    val resetQueueInfo: State = new State {
       whenIsActive {
-        io.req.valid := True
-        io.req.payload.last := True
-        io.req.payload.fragment.data := B"96'b0" ## data(vector)
-        io.req.payload.fragment.keep_dw := B"4'b0001"
-        io.req.payload.fragment.user.first_be := B"4'b1111"
-        io.req.payload.fragment.user.last_be := B"4'b0000"
-
-        when(io.req.fire) {
-          goto(idle)
+        queue_enable(queue) := False
+        queue_function(queue) := func
+        // Bus access has priority.
+        when (!queue_info_port.active_bus) {
+          queue_info_port.active_reset := True
+          queue_info_port.addr := queue
+          queue_info_port.write_en := True
+          queue_info_port.write_mask.setAll()
+          queue_info_port.write.size := s.queueSize
+          queue_info_port.write.msix_vector := U"16'xFFFF"
+          queue_info_port.write.desc := U"64'x0"
+          queue_info_port.write.device := U"64'x0"
+          queue_info_port.write.driver := U"64'x0"
+          goto(resetQueueStream)
+        }
+      }
+    }
+    val resetQueueStream = new State {
+      whenIsActive {
+        io.queue_reset.payload := queue
+        io.queue_reset.valid := True
+        when (io.queue_reset.fire) {
+          val nextQueue = queue + 1
+          when (nextQueue === function_infos(func).queue_offset + function_infos(func).num_queues.resize(s.queueBits)) {
+            // We're done.
+            function_infos(func).device_status := B"8'x00"
+            function_infos(func).reset_pending := False
+            goto(idle)
+          } otherwise {
+            queue := nextQueue
+            goto(resetQueueInfo)
+          }
         }
       }
     }
   }
-}
-
-case class VirtioConfig(queueBits: BitCount, numQueues: Int, numFunctions: Int) extends Component {
-  val io = new Bundle {
-    val bus = slave(new Wishbone(WishboneConfig(20, 32, selWidth = 4)))
-
-    val queue_info_req = slave Stream (UInt(queueBits))
-    val queue_info_rsp = master Flow (VirtioQueueInfo())
-
-    val queue_enable = out Bits(numQueues bits)
-
-    val queue_kick = master Flow(UInt(queueBits))
-
-    val req = master Stream (Fragment(TLP(TLP_RQ_User())))
-
-    val msix_trigger = slave Flow(UInt(2 bits))
-  }
-
-  def adapt(bus: Wishbone): Wishbone = {
-    // TODO: Pass through function (as-is, we could also just use connectTo())
-    val master = new Wishbone(io.bus.config)
-    bus.SEL := master.SEL
-    bus.CYC := master.CYC
-    bus.STB := master.STB
-    bus.WE := master.WE
-    bus.ADR := (master.ADR(19 downto 12) ## master.ADR(7 downto 0)).asUInt
-    bus.DAT_MOSI := master.DAT_MOSI
-    master.ACK := bus.ACK
-    master.DAT_MISO := bus.DAT_MISO
-    master
-  }
-
-  val common = VirtioConfigCommon(queueBits, numQueues, numFunctions)
-  val notify_ = VirtioConfigNotify(queueBits)
-  val isr = VirtioConfigISR()
-  val device = VirtioConfigDeviceNet()
-  val msiX = VirtioMsiX()
-
-  io.queue_info_req >> common.io.queue_info_req
-  io.queue_info_rsp << common.io.queue_info_rsp
-  io.queue_enable := common.io.queue_enable
-
-  io.queue_kick << notify_.io.queue_kick
-
-  io.req << msiX.io.req
-  io.msix_trigger >> msiX.io.trigger
-
-  val decoder = WishboneDecoder(
-    io.bus,
-    List(
-      (adapt(common.io.bus), new MaskMapping(0x00000, 0x00f00)),
-      (adapt(notify_.io.bus), new MaskMapping(0x00100, 0x00f00)),
-      (adapt(isr.io.bus), new MaskMapping(0x00200, 0x00f00)),
-      (adapt(device.io.bus), new MaskMapping(0x00300, 0x00f00)),
-      (adapt(msiX.io.bus_vec), new MaskMapping(0x00400, 0x00f00)),
-      (adapt(msiX.io.bus_pba), new MaskMapping(0x00500, 0x00f00))
-    )
-  )
 }

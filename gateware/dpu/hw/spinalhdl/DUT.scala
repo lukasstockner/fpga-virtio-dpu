@@ -27,7 +27,9 @@ case class DUT() extends Component {
   nicPort.io.commands <> io.commands.nic
   nicPort.io.done <> io.done.nic
 
-  val pcie = new PcieSystem(false, false, 4 bits, 16384, 8)
+  val pcieSettings = Settings(16, 8, 16384, 8, 64, 4)
+  val pcie = new PcieSystem(false, false, pcieSettings)
+  pcie.io.free_clk <> io.lane_clk
   pcie.io.slot_rst_n <> io.pcie_reset_n
   pcie.io.status <> io.status.pcie
   pcie.io.commands.write_address_set <> io.commands.pcie_write_address_set
@@ -41,7 +43,7 @@ case class DUT() extends Component {
   nicPort.io.packets_tx_frontpad := U(12)
 
   new ClockingArea(pcie.cdPcie) {
-    val device = VirtioNetDevice(pcie.queueBits, pcie.reassemblyPosBits)
+    val device = VirtioNetDevice(pcieSettings)
     device.io.msg_complete >> pcie.io.msg_complete
     device.io.msg_queues_ready := pcie.io.msq_queues_ready
     device.io.msg_info_req >> pcie.io.msg_info_req
@@ -49,7 +51,9 @@ case class DUT() extends Component {
     device.io.msg_read_req >> pcie.io.msg_read_req
     device.io.msg_read_rsp << pcie.io.msg_read_rsp
     device.io.msg_write >> pcie.io.msg_write
-    device.io.packets_rx << rxPacketBuffer.io.output
+    val rxPortReg = RegNextWhen(rxPacketBuffer.io.output.payload.data(1 downto 0), rxPacketBuffer.io.output.firstFire)
+    val rxPort = Mux(rxPacketBuffer.io.output.first, rxPacketBuffer.io.output.payload.data(1 downto 0), rxPortReg).asUInt
+    StreamDemux(rxPacketBuffer.io.output, rxPort, 3).zip(device.io.packets_rx).foreach{case (a, b) => a >> b}
     device.io.packets_tx >> txPacketBuffer.io.input
   }
 }

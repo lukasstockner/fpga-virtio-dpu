@@ -90,7 +90,7 @@ async def setupPCIe(dut):
         rq_straddle=False,
         rc_straddle=False,
         rc_4tlp_straddle=False,
-        pf_count=1,
+        pf_count=4,
         max_payload_size=128,
         enable_client_tag=True,
         enable_extended_tag=False,
@@ -101,36 +101,36 @@ async def setupPCIe(dut):
 
         pf0_msi_enable=True,
         pf0_msi_count=1,
-        pf1_msi_enable=False,
+        pf1_msi_enable=True,
         pf1_msi_count=1,
-        pf2_msi_enable=False,
+        pf2_msi_enable=True,
         pf2_msi_count=1,
-        pf3_msi_enable=False,
+        pf3_msi_enable=True,
         pf3_msi_count=1,
         pf0_msix_enable=True,
         pf0_msix_table_size=4,
         pf0_msix_table_bir=1,
         pf0_msix_table_offset=0x00000000,
         pf0_msix_pba_bir=1,
-        pf0_msix_pba_offset=0x00000800,
-        pf1_msix_enable=False,
-        pf1_msix_table_size=0,
-        pf1_msix_table_bir=0,
+        pf0_msix_pba_offset=0x00001000,
+        pf1_msix_enable=True,
+        pf1_msix_table_size=4,
+        pf1_msix_table_bir=1,
         pf1_msix_table_offset=0x00000000,
-        pf1_msix_pba_bir=0,
-        pf1_msix_pba_offset=0x00000000,
-        pf2_msix_enable=False,
-        pf2_msix_table_size=0,
-        pf2_msix_table_bir=0,
+        pf1_msix_pba_bir=1,
+        pf1_msix_pba_offset=0x00001000,
+        pf2_msix_enable=True,
+        pf2_msix_table_size=4,
+        pf2_msix_table_bir=1,
         pf2_msix_table_offset=0x00000000,
-        pf2_msix_pba_bir=0,
-        pf2_msix_pba_offset=0x00000000,
-        pf3_msix_enable=False,
-        pf3_msix_table_size=0,
-        pf3_msix_table_bir=0,
+        pf2_msix_pba_bir=1,
+        pf2_msix_pba_offset=0x00001000,
+        pf3_msix_enable=True,
+        pf3_msix_table_size=4,
+        pf3_msix_table_bir=1,
         pf3_msix_table_offset=0x00000000,
-        pf3_msix_pba_bir=0,
-        pf3_msix_pba_offset=0x00000000,
+        pf3_msix_pba_bir=1,
+        pf3_msix_pba_offset=0x00001000,
 
         # signals
         user_clk=ip.user_clk,
@@ -245,7 +245,6 @@ async def setupPCIe(dut):
     rc = RootComplex()
     rc.make_port().connect(usp)
 
-    func: UltraScalePlusPcieFunction = usp.functions[0]
     read_config_register_orig = UltraScalePlusPcieFunction.read_config_register
     async def read_config_register(self, reg):
         await RisingEdge(usp.user_clk)
@@ -264,13 +263,15 @@ async def setupPCIe(dut):
             return await read_config_register_orig(self, reg)
     UltraScalePlusPcieFunction.read_config_register = read_config_register
 
-    # ALSO NEEDED TO PATCH _write_register TO SET PENDING BITS
-    func.capabilities.find_by_id(PciCapId.MSI).msi_per_vector_mask_capable = 1
+    for i in range(4):
+        func: UltraScalePlusPcieFunction = usp.functions[i]
+        # ALSO NEEDED TO PATCH _write_register TO SET PENDING BITS
+        func.capabilities.find_by_id(PciCapId.MSI).msi_per_vector_mask_capable = 1
 
-    func.configure_bar(1, 8192)
-    func.configure_bar(2, 16384, True, True)
+        func.configure_bar(1, 8192)
+        func.configure_bar(2, 16384, True, True)
 
-    func.register_capability(VendorCap(), offset=0x2C)
+        func.register_capability(VendorCap(), offset=0x2C)
 
     # Reset
     await FallingEdge(dut.clk)
@@ -284,14 +285,17 @@ async def setupPCIe(dut):
 
     await rc.enumerate()
 
-    dev = rc.find_device(usp.functions[0].pcie_id)
-    assert dev
-    await dev.enable_device()
-    await dev.set_master()
+    devs = []
+    for i in range(4):
+        dev = rc.find_device(usp.functions[i].pcie_id)
+        assert dev
+        await dev.enable_device()
+        await dev.set_master()
 
-    assert await dev.alloc_irq_vectors(4, 4) == 4
+        assert await dev.alloc_irq_vectors(4, 4) == 4
+        devs.append(dev)
 
-    return (dev, rc.mem_pool, dev.msi_vectors)
+    return (devs, rc.mem_pool, [dev.msi_vectors for dev in devs])
 
 async def setupVirtio(dev, mem_pool):
     common_ptr = await get_cap(dev, 1)
@@ -306,6 +310,12 @@ async def setupVirtio(dev, mem_pool):
 
     # RESET -> ACKNOWLEDGE -> DRIVER
     await common.write(20, b'\x00')
+    for _ in range(100):
+        if await common.read(20, 1) == b'\x00':
+            break
+        await Timer(100, 'ns')
+    else:
+        assert False
     await common.write(20, b'\x01')
     await common.write(20, b'\x03')
     assert (await common.read(20, 1)) == b'\x03'
@@ -344,9 +354,11 @@ async def setupVirtio(dev, mem_pool):
         queue_size = int.from_bytes(await common.read(24, 2), 'little')
         assert queue_size > 0
         await common.write(24, queue_size.to_bytes(2, 'little'))
+        assert (await common.read(24, 2) == queue_size.to_bytes(2, 'little'))
         queue_sizes.append(queue_size)
 
         # queue_msix_vector
+        assert (await common.read(26, 2)) == 0xffff.to_bytes(2, 'little')
         await common.write(26, (queue + 1).to_bytes(2, 'little'))
         assert (await common.read(26, 2)) == (queue + 1).to_bytes(2, 'little')
 
@@ -369,6 +381,7 @@ async def setupVirtio(dev, mem_pool):
         await common.write(52, device_addr[4:8])
 
         # queue_enable
+        assert (await common.read(28, 2)) == b'\x00\x00'
         await common.write(28, b'\x01\x00')
         assert (await common.read(28, 2)) == b'\x01\x00'
         log.info(f"Queue {queue} enabled, size {queue_size}, desc address {desc.get_absolute_address(0):016x}")
@@ -503,7 +516,10 @@ class Descriptor:
 
 
 class VirtQueue:
-    def __init__(self, id: int, size: int, desc_mem: MemoryRegion, notify: MappedRegion, notify_lock: Lock, msix: MsiVector):
+    def __init__(self, log: logging.Logger, id: int, size: int, desc_mem: MemoryRegion, notify: MappedRegion, notify_lock: Lock, msix: MsiVector):
+        log.setLevel(logging.WARN)
+
+        self.log = log
         self.id = id
         self.size = size
         self.desc_mem = desc_mem
@@ -525,6 +541,11 @@ class VirtQueue:
         self.descriptor_freed = Event()
         self.completion_queue: Queue[tuple[list[tuple[int, MemoryRegion]], int, bool]] = Queue(4)
 
+        self.msg_avail = 0
+        self.msg_used = 0
+        self.bytes_out = 0
+        self.bytes_in = 0
+
     def bump_next_avail(self):
         self.next_avail = self.next_avail + 1
         if self.next_avail == self.size:
@@ -539,7 +560,7 @@ class VirtQueue:
 
     async def do_notify(self):
         if not self.pending_notify: return
-        log.info("Notifying device")
+        self.log.debug("Notifying device")
         async with self.notify_lock:
             await self.notify.write(0, self.id.to_bytes(2, 'little'))
             await Timer(10, 'ns')
@@ -551,29 +572,34 @@ class VirtQueue:
             desc = Descriptor(await self.desc_mem.read(16 * self.next_used, 16))
             if not desc.check_used(self.driver_wrap):
                 if first:
-                    log.warning("No used descriptor after interrupt")
+                    self.log.warning("No used descriptor after interrupt")
                 return
             first = False
 
             assert desc.id in self.inflight
             bufs = self.inflight[desc.id]
-            log.info(f"Completion for ID {desc.id}, len {desc.length}")
+            self.log.info(f"Completion for ID {desc.id}, len {desc.length}")
 
             del self.inflight[desc.id]
             self.bump_next_used(len(bufs))
             self.free_descriptors += len(bufs)
             self.descriptor_freed.set()
 
-        await self.completion_queue.put((bufs, desc.length, desc.write))
+            self.msg_used += 1
+            self.bytes_in += desc.length
+            self.bytes_out += sum(buf[1].size for buf in bufs)
+
+            await self.completion_queue.put((bufs, desc.length, desc.write))
 
     async def make_available(self, iovecs: list[tuple[int, bool, MemoryRegion]]):
             while len(iovecs) > self.free_descriptors:
-                log.info("Queue full, waiting...")
+                self.log.debug("Queue full, waiting...")
                 await self.do_notify()
                 self.descriptor_freed.clear()
                 await self.descriptor_freed.wait()
             first = None
             first_pos = None
+            length = 0
             for n, (handle, write, buf) in enumerate(iovecs):
                 desc = Descriptor()
                 desc.addr = buf.get_absolute_address(0)
@@ -600,8 +626,10 @@ class VirtQueue:
             await self.desc_mem.write(16 * first_pos, first.bytes)
 
             iovec_str = ', '.join(f'{buf.get_absolute_address(0):08x}+{buf.size:04x}' for (_, _, buf) in iovecs)
-            log.info(f"Made message available, first pos {first_pos}, id {id}, has {len(iovecs)} iovecs: {iovec_str}")
+            self.log.info(f"Made message available, first pos {first_pos}, id {id}, has {len(iovecs)} iovecs: {iovec_str}")
             self.pending_notify = True
+
+            self.msg_avail += 1
 
     async def drain(self):
         await self.do_notify()
@@ -609,9 +637,7 @@ class VirtQueue:
             self.descriptor_freed.clear()
             await self.descriptor_freed.wait()
 
-async def driveTx(queue: VirtQueue, pool: Pool):
-    log = logging.getLogger("tx")
-    log.setLevel(logging.INFO)
+async def driveTx(queue: VirtQueue, pool: Pool, txPort: int):
     page_region = pool.alloc_region(16384 * 4096)
     avail_pages = list(range(16384))
     def get_page():
@@ -629,7 +655,7 @@ async def driveTx(queue: VirtQueue, pool: Pool):
                 avail_pages.append(id)
     cocotb.start_soon(pop())
 
-    prbs = prbs31(0xdeadbeef)
+    prbs = [prbs31(txPort + 10*rxPort) for rxPort in range(3)]
     while True:
         num_packets = int(pow(2, random.random() * 8))
         for _ in range(num_packets):
@@ -641,8 +667,10 @@ async def driveTx(queue: VirtQueue, pool: Pool):
             await buf.write(0, b'\x00') # TODO
             iovecs.append((id, False, buf))
 
+            rxPort = random.randint(0, 2)
+
             data_length = int(pow(2, random.random() * 7.15 + 6))
-            data = bytearray(next(prbs) for _ in range(data_length))
+            data = bytearray([rxPort, txPort]) + bytearray(next(prbs[rxPort]) for _ in range(data_length-2))
 
             for pos in range(0, len(data), 4096):
                 (id, buf) = get_page()
@@ -653,14 +681,12 @@ async def driveTx(queue: VirtQueue, pool: Pool):
                 iovecs.append((id, False, buf))
 
             await queue.make_available(iovecs)
-        log.info("Burst submitted")
+        queue.log.info("Burst submitted")
         await queue.drain()
-        log.info("Queue drained")
-        await Timer(random.randint(1, 2000), 'ns')
+        queue.log.info("Queue drained")
+        await Timer(random.randint(1, 20000), 'ns')
 
-async def driveRx(queue: VirtQueue, pool: Pool):
-    log = logging.getLogger("rx")
-    log.setLevel(logging.INFO)
+async def driveRx(queue: VirtQueue, pool: Pool, rxPort: int):
     page_region = pool.alloc_region(16384 * 4096)
     avail_pages = list(range(16384))
     def get_page():
@@ -669,7 +695,7 @@ async def driveRx(queue: VirtQueue, pool: Pool):
         page = page_region.create_window(4096 * id, 4096)
         return (id, page)
 
-    prbs = prbs31(0xdeadbeef)
+    prbs = [prbs31(txPort + 10*rxPort) for txPort in range(3)]
 
     async def pop():
         while True:
@@ -679,11 +705,17 @@ async def driveRx(queue: VirtQueue, pool: Pool):
 
             # Check packet data
             packetLen = length - 12
-            for (_, buf) in iovecs[1:]:
+            txPort = None
+            for i, (_, buf) in enumerate(iovecs[1:]):
                 data = await buf.read(0, min(packetLen, 4096))
-                for byte in data:
-                    assert byte == next(prbs)
                 packetLen -= len(data)
+                if i == 0:
+                    assert data[0] == rxPort
+                    txPort = data[1]
+                    data = data[2:]
+                assert txPort is not None
+                for byte in data:
+                    assert byte == next(prbs[txPort])
                 if packetLen == 0: break
 
             # Free iovec pages
@@ -745,13 +777,24 @@ async def test(dut):
     assert await waitUntilTrue(dut.io_status_nic_aligned, dut.clk, 1000)
     log.info("Alignment done")
 
-    (dev, pool, vecs) = await setupPCIe(dut)
+    (devs, pool, vecs) = await setupPCIe(dut)
     log.info("PCIe device enumeration done")
-    (desc, queue_sizes, notify) = await setupVirtio(dev, pool)
 
-    notify_lock = Lock()
-    queues = [VirtQueue(id, size, desc, notify, notify_lock, vec) for (id, (size, desc, vec)) in enumerate(zip(queue_sizes, desc, vecs[1:]))]
-    cocotb.start_soon(driveRx(queues[0], pool))
-    cocotb.start_soon(driveTx(queues[1], pool))
+    queues = []
+    for i in range(3):
+        (desc, queue_sizes, notify) = await setupVirtio(devs[i], pool)
 
-    await Timer(1, 'sec')
+        notify_lock = Lock()
+        loggers = [logging.getLogger(f"rx{i}"), logging.getLogger(f"tx{i}")]
+        funcQueues = [VirtQueue(log, id, size, desc, notify, notify_lock, vec) for (id, (log, size, desc, vec)) in enumerate(zip(loggers, queue_sizes, desc, vecs[i][1:]))]
+        cocotb.start_soon(driveRx(funcQueues[0], pool, i))
+        cocotb.start_soon(driveTx(funcQueues[1], pool, i))
+        queues.append(funcQueues)
+
+    for t in range(10000):
+        await Timer(100, 'us')
+        sec = (t+1)/10000
+        for f in range(3):
+            msg_tx = f"{queues[f][1].msg_avail}/{queues[f][1].msg_used} ({queues[f][1].bytes_out} B, {queues[f][1].bytes_out / (1024 * 1024 * sec)} MiB/s)"
+            msg_rx = f"{queues[f][0].msg_avail}/{queues[f][0].msg_used} ({queues[f][0].bytes_in} B, {queues[f][0].bytes_in / (1024 * 1024 * sec)} MiB/s)"
+            log.info(f"Function {f}: TX {msg_tx}, RX {msg_rx}")

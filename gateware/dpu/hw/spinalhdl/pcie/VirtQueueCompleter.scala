@@ -8,9 +8,9 @@ import spinal.lib.fsm.StateMachine
 import spinal.lib.fsm.State
 import spinal.lib.fsm.EntryPoint
 
-case class CompleteReq(queueBits: BitCount) extends Bundle {
+case class CompleteReq(s: Settings) extends Bundle {
   // Which queue the completion belongs to.
-  val queue = UInt(queueBits)
+  val queue = UInt(s.queueBits)
   // How many descriptors this message used.
   val numDesc = UInt(16 bits)
   // How much data we wrote for this message.
@@ -19,26 +19,25 @@ case class CompleteReq(queueBits: BitCount) extends Bundle {
   val id = UInt(16 bits)
 }
 
-case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
-  val numQueues = 1 << queueBits.value
+case class VirtioQueueCompleter(s: Settings) extends Component {
   val io = new Bundle {
     val req = master Stream (Fragment(TLP(TLP_RQ_User())))
     val rsp = slave Stream (Fragment(TLP(TLP_RC_User())))
 
-    val cmds = slave Stream (CompleteReq(queueBits))
+    val cmds = slave Stream (CompleteReq(s))
 
-    val msix_trigger = master Flow(UInt(2 bits))
+    val msix_trigger = master Flow(MsiXTrigger(s))
 
-    val queue_info_req = master Stream (UInt(queueBits))
+    val queue_info_req = master Stream (UInt(s.queueBits))
     val queue_info_rsp = slave Flow (VirtioQueueInfo())
   }
 
-  val wrapCounter = Reg(Bits(numQueues bits))
+  val wrapCounter = Reg(Bits(s.numQueues bits))
   wrapCounter.init(wrapCounter.getAllTrue)
 
   // Tracks which descriptor position we will mark as used next within each queue.
-  val queuePtrs = Mem(UInt(16 bits), numQueues)
-  queuePtrs.init((0 until numQueues).map(_ => U(0)))
+  val queuePtrs = Mem(UInt(16 bits), s.numQueues)
+  queuePtrs.init((0 until s.numQueues).map(_ => U(0)))
 
   io.req.setIdle()
   io.rsp.setBlocked()
@@ -46,7 +45,7 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
   io.msix_trigger.setIdle()
 
   // Queue for completion requests.
-  val cmds = StreamFifo(CompleteReq(queueBits), 4)
+  val cmds = StreamFifo(CompleteReq(s), 4)
   cmds.io.push << io.cmds
   cmds.io.pop.ready := False
 
@@ -85,7 +84,7 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
         desc.dwordCount := U(4)
         desc.reqType := B"4'b0001"
         desc.poisoned := False
-        desc.requesterFunc := U(0)
+        desc.requesterFunc := info.func
         desc.requesterBus := U(0)
         desc.requesterIdEnable := False
         desc.tag := U(3)
@@ -150,14 +149,11 @@ case class VirtioQueueCompleter(queueBits: BitCount) extends Component {
             nextPtrWrap.resize(16 bits),
             ConditionalContext.isTrue()
           )
-          when (queueInfo.msix_vector === U"16'xffff") {
-            goto(idle)
-          } otherwise {
-            // TODO: Check if device has suppressed notifications (not mandatory, would require a DMA read)
-            io.msix_trigger.payload := queueInfo.msix_vector.resized
-            io.msix_trigger.valid := True
-            goto(idle)
-          }
+          // TODO: Check if device has suppressed notifications (not mandatory, would require a DMA read)
+          io.msix_trigger.payload.func := queueInfo.func.resized
+          io.msix_trigger.payload.vector := queueInfo.msix_vector.resized
+          io.msix_trigger.valid := queueInfo.msix_vector =/= U"16'xffff"
+          goto(idle)
         }
       }
     }

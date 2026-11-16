@@ -8,7 +8,7 @@ import spinal.lib.fsm.StateMachine
 import spinal.lib.fsm.State
 import spinal.lib.fsm.EntryPoint
 
-case class IovecFetchReq[T <: Data](tagType: HardType[T], reassemblyPosBits: BitCount) extends Bundle {
+case class IovecFetchReq[T <: Data](tagType: HardType[T], s: Settings) extends Bundle {
   // Address to read from.
   val addr = UInt(64 bits)
   // Length of data to read.
@@ -16,37 +16,38 @@ case class IovecFetchReq[T <: Data](tagType: HardType[T], reassemblyPosBits: Bit
   // Opaque tag to use when signaling completion.
   val tag = tagType()
   // Position in the buffer to read into.
-  val pos = UInt(reassemblyPosBits)
+  val pos = UInt(s.readBufferBits)
   // Slot to read into.
   val slot = UInt(1 bits)
+  // Function that the queue belongs to.
+  val func = UInt(8 bits)
 }
 
-case class IovecFetchRsp[T <: Data](tagType: HardType[T], reassemblyPosBits: BitCount) extends Bundle {
+case class IovecFetchRsp[T <: Data](tagType: HardType[T], s: Settings) extends Bundle {
   // Tag of the corresponding request.
   val tag = tagType()
   // Length of data that is currently in the buffer.
-  val pos = UInt(reassemblyPosBits)
+  val pos = UInt(s.readBufferBits)
 }
 
-case class MessageReadReq(reassemblyPosBits: BitCount) extends Bundle {
+case class MessageReadReq(s: Settings) extends Bundle {
   // Slot to ready from
   val slot = UInt(1 bits)
   // The first 128b chunk to read
-  val pos = UInt(reassemblyPosBits - (4 bits))
+  val pos = UInt(s.readBufferBlockBits)
   // The last 128b chunks to read (inclusive)
-  val end = UInt(reassemblyPosBits - (4 bits))
+  val end = UInt(s.readBufferBlockBits)
 }
 
-case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: Int, reassemblyPosBits: BitCount) extends Component {
-  assert((reassemblyBytes & (reassemblyBytes - 1)) == 0)
+case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) extends Component {
   val io = new Bundle {
     val req = master Stream (Fragment(TLP(TLP_RQ_User())))
     val rsp = slave Stream (Fragment(TLP(TLP_RC_User())))
 
-    val fetch_req = slave Stream (IovecFetchReq(tagType, reassemblyPosBits))
-    val fetch_rsp = master Flow (IovecFetchRsp(tagType, reassemblyPosBits))
+    val fetch_req = slave Stream (IovecFetchReq(tagType, s))
+    val fetch_rsp = master Flow (IovecFetchRsp(tagType, s))
 
-    val read_req = slave Stream (MessageReadReq(reassemblyPosBits))
+    val read_req = slave Stream (MessageReadReq(s))
     val read_rsp = master Stream (Fragment(Bits(128 bits)))
 
     // Supplies slot IDs to the poller (marks in-use on transfer)
@@ -64,13 +65,13 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: I
   io.fetch_rsp.setIdle()
 
   // Queue for DMA iovec read requests.
-  val requests = StreamFifo(IovecFetchReq(tagType, reassemblyPosBits), 4)
+  val requests = StreamFifo(IovecFetchReq(tagType, s), 4)
   requests.io.push << io.fetch_req
   requests.io.pop.setBlocked()
 
   // Holds incoming data from DMA reads of readable iovecs.
   // Has space for two full messages (one being read, one being processed).
-  val reassembly = Mem(Bits(128 bits), 2 * ((reassemblyBytes + 15)/16))
+  val reassembly = Mem(Bits(128 bits), 2 * s.readBufferBlocks)
   val reassemblyFree = Vec.fill(2)(Reg(Bool) init True)
 
   val nextSlot = OHToUInt(OHMasking.first(reassemblyFree))
@@ -88,7 +89,7 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: I
   val reading = Reg(Bool) init False
   val readingSlot = RegNextWhen(io.read_req.payload.slot, io.read_req.fire)
   val readingEnd = RegNextWhen(io.read_req.payload.end, io.read_req.fire)
-  val readingPos = Reg(UInt(reassemblyPosBits - (4 bits)))
+  val readingPos = Reg(UInt(s.readBufferBlockBits))
   val readingNextPos = CombInit(readingPos)
   readingPos := readingNextPos
   io.read_req.ready := !reading
@@ -215,7 +216,7 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], reassemblyBytes: I
         desc.dwordCount := (busLen + U(3))(12 downto 2)
         desc.reqType := B"4'b0000"
         desc.poisoned := False
-        desc.requesterFunc := U(0)
+        desc.requesterFunc := entry.func
         desc.requesterBus := U(0)
         desc.requesterIdEnable := False
         desc.tag := U(2)

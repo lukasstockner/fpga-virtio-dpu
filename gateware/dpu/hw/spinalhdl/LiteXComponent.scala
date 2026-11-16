@@ -67,7 +67,8 @@ case class QSFP() extends Component {
   nicPort.io.commands <> io.commands.nic
   nicPort.io.done <> io.done.nic
 
-  val pcie = new PcieSystem(true, true, 4 bits, 16384, 8);
+  val pcieSettings = Settings(16, 8, 16384, 8, 64, 4)
+  val pcie = new PcieSystem(true, true, pcieSettings);
   pcie.io.slot_rx <> io.pcie_rx
   pcie.io.slot_tx <> io.pcie_tx
   pcie.io.slot_clk <> io.pcie_refclk
@@ -78,15 +79,25 @@ case class QSFP() extends Component {
   pcie.io.dmaBus >> io.dma_bus
   pcie.io.control <> io.control.pcie
 
-  val rxPacketBuffer = PacketBuffer(nicPort.cdTx, pcie.cdPcie)
-  nicPort.io.packets_rx >> rxPacketBuffer.io.input
+  val rxPacketBuffer = List(PacketBuffer(nicPort.cdTx, pcie.cdPcie), PacketBuffer(nicPort.cdTx, pcie.cdPcie), PacketBuffer(nicPort.cdTx, pcie.cdPcie))
+  nicPort.cdTx {
+    rxPacketBuffer.foreach(_.io.input.payload := nicPort.io.packets_rx.payload)
+    val multicastBit = nicPort.io.packets_rx.payload.fragment.data(0)
+    val lastDstMacOctet = nicPort.io.packets_rx.payload.fragment.data(47 downto 40).asUInt
+
+    val forwardToCur = (0 to 2).map(U(_) === lastDstMacOctet || multicastBit).asBits()
+    val forwardToReg = RegNextWhen(forwardToCur, nicPort.io.packets_rx.firstFire)
+
+    val forwardTo = Mux(nicPort.io.packets_rx.first, forwardToCur, forwardToReg)
+    rxPacketBuffer.zipWithIndex.foreach{case (buf, idx) => buf.io.input.valid := nicPort.io.packets_rx.valid && forwardTo(idx)}
+  }
 
   val txPacketBuffer = TXPacketBuffer(pcie.cdPcie, nicPort.cdTx)
   nicPort.io.packets_tx << txPacketBuffer.io.output
   nicPort.io.packets_tx_frontpad := U(12)
 
   new ClockingArea(pcie.cdPcie) {
-    val device = VirtioNetDevice(pcie.queueBits, pcie.reassemblyPosBits)
+    val device = VirtioNetDevice(pcieSettings)
     device.io.msg_complete >> pcie.io.msg_complete
     device.io.msg_queues_ready := pcie.io.msq_queues_ready
     device.io.msg_info_req >> pcie.io.msg_info_req
@@ -94,7 +105,7 @@ case class QSFP() extends Component {
     device.io.msg_read_req >> pcie.io.msg_read_req
     device.io.msg_read_rsp << pcie.io.msg_read_rsp
     device.io.msg_write >> pcie.io.msg_write
-    device.io.packets_rx << rxPacketBuffer.io.output
+    device.io.packets_rx.zip(rxPacketBuffer).foreach{case (dev, buf) => dev << buf.io.output}
     device.io.packets_tx >> txPacketBuffer.io.input
   }
 

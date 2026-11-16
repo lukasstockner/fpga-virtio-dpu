@@ -11,9 +11,11 @@ case class DUT() extends Component {
     val slot_rst_n = in port Bool()
   }
 
-  val pcie = PcieSystem(false, false, 1 bits, 16384, 8)
+  val settings = Settings(2, 1, 16384, 8, 64, 4)
+
+  val pcie = PcieSystem(false, false, settings)
   new ClockingArea(pcie.cdPcie) {
-    val device = DummyDevice(pcie.queueBits, pcie.reassemblyPosBits)
+    val device = DummyDevice(settings)
     device.io.msg_complete >> pcie.io.msg_complete
     device.io.msg_queues_ready := pcie.io.msq_queues_ready
     device.io.msg_info_req >> pcie.io.msg_info_req

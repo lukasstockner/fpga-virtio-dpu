@@ -8,21 +8,21 @@ import spinal.lib.fsm.StateMachine
 import spinal.lib.fsm.State
 import spinal.lib.fsm.EntryPoint
 
-case class DummyDevice(queueBits: BitCount, reassemblyPosBits: BitCount) extends Component {
+case class DummyDevice(s: Settings) extends Component {
   val io = new Bundle {
-    val msg_queues_ready = in port Bits(1 << queueBits.value bits)
-    val msg_complete = master Stream (MessageCompleteReq(queueBits))
+    val msg_queues_ready = in port Bits(s.numQueues bits)
+    val msg_complete = master Stream (MessageCompleteReq(s))
 
     // Channel to read message data
-    val msg_read_req = master Stream (MessageReadReq(reassemblyPosBits))
+    val msg_read_req = master Stream (MessageReadReq(s))
     val msg_read_rsp = slave Stream (Fragment(Bits(128 bits)))
 
     // Channel to write message data
-    val msg_write = master Stream(Fragment(MessageWriteReq(queueBits)))
+    val msg_write = master Stream(Fragment(MessageWriteReq(s)))
 
     // Channel to resolve queue numbers to message info
-    val msg_info_req = master Flow(UInt(queueBits))
-    val msg_info_rsp = slave Stream(MessageInfo(reassemblyPosBits))
+    val msg_info_req = master Flow(UInt(s.queueBits))
+    val msg_info_rsp = slave Stream(MessageInfo(s))
   }
 
   io.msg_write.setIdle()
@@ -33,8 +33,8 @@ case class DummyDevice(queueBits: BitCount, reassemblyPosBits: BitCount) extends
   io.msg_info_rsp.setBlocked()
 
   val fsm = new StateMachine {
-    val queue = Reg(UInt(queueBits))
-    val info = Reg(MessageInfo(reassemblyPosBits))
+    val queue = Reg(UInt(s.queueBits))
+    val info = Reg(MessageInfo(s))
     val init: State = new State with EntryPoint {
       whenIsActive {
         when (io.msg_queues_ready.orR) {
@@ -62,7 +62,7 @@ case class DummyDevice(queueBits: BitCount, reassemblyPosBits: BitCount) extends
         copyLen := smallerLen.resize(32 bits)
         io.msg_read_req.payload.slot := info.readSlot
         io.msg_read_req.payload.pos := U(0)
-        io.msg_read_req.payload.end := (smallerLen-1)(4 until reassemblyPosBits.value)
+        io.msg_read_req.payload.end := ((smallerLen-1) >> 4).resized
         io.msg_read_req.valid := True
         when (io.msg_read_req.fire) {
           goto(stream)

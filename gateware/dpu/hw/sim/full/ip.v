@@ -8,6 +8,7 @@ module pcie #
     parameter CC_USER_WIDTH = 33
 )
 (
+    input                       free_run_clock,
     output                      user_clk,
     output                      user_reset,
     output                      user_lnk_up,

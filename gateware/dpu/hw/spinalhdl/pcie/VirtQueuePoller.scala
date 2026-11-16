@@ -8,9 +8,9 @@ import spinal.lib.fsm.StateMachine
 import spinal.lib.fsm.State
 import spinal.lib.fsm.EntryPoint
 
-case class MessageSlotEntry(descPerMessage: Int, reassemblyPosBits: BitCount) extends Bundle {
+case class MessageSlotEntry(s: Settings) extends Bundle {
   // How many write iovecs we have (holds 0..descPerMessage, inclusive)
-  val numWriteIovecs = UInt(BigInt(descPerMessage).bitLength bits)
+  val numWriteIovecs = UInt(s.descriptorBits + (1 bits))
   // Whether the message is fully polled
   val ready = Bool()
   // Whether the message's iovec reads (if any) are complete
@@ -24,17 +24,17 @@ case class MessageSlotEntry(descPerMessage: Int, reassemblyPosBits: BitCount) ex
   // Which buffer ID the first descriptor had
   val id = UInt(16 bits)
   // Total length of all readable iovecs
-  val readLen = UInt(reassemblyPosBits)
+  val readLen = UInt(s.readBufferBits)
   // Total length of all writeable iovecs
   val writeLen = UInt(32 bits)
 }
 
-case class ReadTag(queueBits: BitCount) extends Bundle {
-  val queue = UInt(queueBits)
+case class ReadTag(s: Settings) extends Bundle {
+  val queue = UInt(s.queueBits)
   val slot = UInt(1 bits)
 }
 
-case class MessageInfo(reassemblyPosBits: BitCount) extends Bundle {
+case class MessageInfo(s: Settings) extends Bundle {
   // Slot index for the VirtioQueuePoller
   val messageSlot = UInt(1 bits)
   // Whether the message has any read data
@@ -42,7 +42,7 @@ case class MessageInfo(reassemblyPosBits: BitCount) extends Bundle {
   // Slot index for the VirtioQueueReader
   val readSlot = UInt(1 bits)
   // Total length of all readable iovecs
-  val readLen = UInt(reassemblyPosBits)
+  val readLen = UInt(s.readBufferBits)
   // Total length of all writeable iovecs
   val writeLen = UInt(32 bits)
   // How many descriptors made up the message
@@ -51,7 +51,7 @@ case class MessageInfo(reassemblyPosBits: BitCount) extends Bundle {
   val id = UInt(16 bits)
 
   def toCompletion(queue: UInt, writeLength: UInt) : MessageCompleteReq = {
-    val req = MessageCompleteReq(queue.getWidth bits)
+    val req = MessageCompleteReq(s)
     req.queue := queue
     req.numDesc := this.numDesc
     req.length := writeLength
@@ -63,56 +63,51 @@ case class MessageInfo(reassemblyPosBits: BitCount) extends Bundle {
   }
 }
 
-case class PollSlotFreeReq(queueBits: BitCount) extends Bundle {
+case class PollSlotFreeReq(s: Settings) extends Bundle {
   // Which queue to free.
-  val queue = UInt(queueBits)
+  val queue = UInt(s.queueBits)
   // Which slot to free.
   val slot = UInt(1 bits)
 }
 
-case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, descPerMessage: Int) extends Component {
-  assert((descPerMessage & (descPerMessage - 1)) == 0)
-  val descIndexBits = BigInt(descPerMessage - 1).bitLength bits
-  val numQueues = 1 << queueBits.value
-  val readTagType = ReadTag(queueBits)
+case class VirtioQueuePoller(s: Settings) extends Component {
+  val readTagType = ReadTag(s)
   val io = new Bundle {
     val req = master Stream (Fragment(TLP(TLP_RQ_User())))
     val rsp = slave Stream (Fragment(TLP(TLP_RC_User())))
 
-    // Indicates which queues are enabled
-    val queue_enable = in Bits(numQueues bits)
     // Channel to request info about a particular queue
-    val queue_info_req = master Stream (UInt(queueBits))
+    val queue_info_req = master Stream (UInt(s.queueBits))
     val queue_info_rsp = slave Flow (VirtioQueueInfo())
     // Signal to process the VQ with the given ID
-    val queue_kick = slave Flow(UInt(queueBits))
+    val queue_kick = slave Flow(UInt(s.queueBits))
 
     // Indication that a VQ has a message ready for processing
-    val queue_ready = out Bits(numQueues bits)
+    val queue_ready = out Bits(s.numQueues bits)
 
     // Channel to issue iovec read commands and receive completion info
-    val fetch_req = master Stream (IovecFetchReq(readTagType, reassemblyPosBits))
-    val fetch_rsp = slave Flow (IovecFetchRsp(readTagType, reassemblyPosBits))
+    val fetch_req = master Stream (IovecFetchReq(readTagType, s))
+    val fetch_rsp = slave Flow (IovecFetchRsp(readTagType, s))
 
     // Channel that provides the next free read buffer slot
     val next_read_slot = slave Stream(UInt(1 bits))
 
     // Channel to send write iovec info the Writer.
-    val write_iovecs = master Flow (WriteIovecAddReq(queueBits, descPerMessage))
+    val write_iovecs = master Flow (WriteIovecAddReq(s))
 
     // Channel to issue commands to mark a slot as free
-    val free_cmds = slave Flow (PollSlotFreeReq(queueBits))
+    val free_cmds = slave Flow (PollSlotFreeReq(s))
 
     // Channel to resolve queue numbers to message info
-    val info_req = slave Flow(UInt(queueBits))
-    val info_rsp = master Stream(MessageInfo(reassemblyPosBits))
+    val info_req = slave Flow(UInt(s.queueBits))
+    val info_rsp = master Stream(MessageInfo(s))
 
     val err = out port UInt(8 bits)
   }
 
   io.err := U(0)
 
-  val wrapCounter = Reg(Bits(numQueues bits))
+  val wrapCounter = Reg(Bits(s.numQueues bits))
   wrapCounter.init(wrapCounter.getAllTrue)
 
   io.queue_info_req.setIdle()
@@ -121,26 +116,26 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
   io.write_iovecs.setIdle()
 
   // Tracks whether we need to poll this queue.
-  val needsPoll = Reg(Bits(numQueues bits)) init B(0)
+  val needsPoll = Reg(Bits(s.numQueues bits)) init B(0)
   when (io.queue_kick.fire) {
     needsPoll(io.queue_kick.payload) := True
   }
 
   // Tracks which descriptor position to poll next within each queue.
-  val queuePtrs = Mem(UInt(16 bits), numQueues)
-  queuePtrs.init((0 until numQueues).map(_ => U(0)))
+  val queuePtrs = Mem(UInt(16 bits), s.numQueues)
+  queuePtrs.init((0 until s.numQueues).map(_ => U(0)))
 
   // Tracks whether the given VQ is known to need a reassembly memory.
-  val blockedByReassembly = Reg(Bits(numQueues bits)) init B(0)
+  val blockedByReassembly = Reg(Bits(s.numQueues bits)) init B(0)
 
   // Tracks state of message slots.
   // Currently, we make space for full messages per queue.
-  val slots = Vec.fill(numQueues)(Vec.fill(2)(Reg(MessageSlotEntry(descPerMessage, reassemblyPosBits)).initZero()))
+  val slots = Vec.fill(s.numQueues)(Vec.fill(2)(Reg(MessageSlotEntry(s)).initZero()))
   val slotFree = slots.map(_.map(!_.ready).orR).asBits
 
-  val slotQueues = (0 until numQueues).map(_ => StreamFifo(UInt(1 bits), 2)).toList
-  val slotQueuePush = Vec.fill(numQueues)(Stream(UInt(1 bits)))
-  val slotQueuePop = Vec.fill(numQueues)(Stream(UInt(1 bits)))
+  val slotQueues = (0 until s.numQueues).map(_ => StreamFifo(UInt(1 bits), 2)).toList
+  val slotQueuePush = Vec.fill(s.numQueues)(Stream(UInt(1 bits)))
+  val slotQueuePop = Vec.fill(s.numQueues)(Stream(UInt(1 bits)))
   slotQueuePush.zip(slotQueuePop).zip(slotQueues).foreach{ case ((push, pop), queue) => {
     queue.io.push << push
     queue.io.pop >> pop
@@ -153,21 +148,23 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
   // - Whether we got a kick for the VQ
   // - Whether we have space for write descriptors
   // - Whetver we need a reassembly buffer and, if yes, whether one is available
-  val doPoll = io.queue_enable & needsPoll & slotFree & (~blockedByReassembly | io.next_read_slot.valid.asBits.resized)
+  val doPoll = needsPoll & slotFree & (~blockedByReassembly | io.next_read_slot.valid.asBits #* s.numQueues)
 
   // The current message being polled. Technically we could already write to the slots memory,
   // but it's easier to keep a copy here.
-  val message = Reg(MessageSlotEntry(descPerMessage, reassemblyPosBits))
+  val message = Reg(MessageSlotEntry(s))
   // Helper to be able to refer to new values in the same cycle.
   val newMessage = CombInit(message)
   message := newMessage
 
   // Which queue is being polled.
-  val pollQueue = Reg(UInt(queueBits))
+  val pollQueue = Reg(UInt(s.queueBits))
   // How many entries the queue holds.
   val queueSize = Reg(UInt(16 bits))
   // Host address of the queue's descriptors.
   val queueAddr = Reg(UInt(64 bits))
+  // Function that the queue belongs to.
+  val queueFunc = Reg(UInt(8 bits))
   // Which descriptor to poll.
   val queuePtr = queuePtrs.readSync(pollQueue)
 
@@ -234,6 +231,11 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
     slot.ready := False
   }
 
+  val poll_arbiter = StreamArbiterFactory.roundRobin.noLock.build((Bool), s.numQueues)
+  poll_arbiter.io.inputs.foreach(_.payload.assignDontCare())
+  poll_arbiter.io.inputs.zipWithIndex.foreach{case (s, q) => s.valid := doPoll(q)}
+  poll_arbiter.io.output.setBlocked()
+
   val fsm = new StateMachine {
     // Content of the descriptor being read.
     val descriptor = Reg(PackedDescriptor())
@@ -242,10 +244,10 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
     val inChain = Reg(Bool) init False
 
     // Entry point state: Check if we have a chain to poll, and if yes, fetch its descriptor region address.
-    val poll = new State with EntryPoint {
+    val poll: State = new State with EntryPoint {
       whenIsActive {
-        when (doPoll.orR && io.queue_info_req.ready) {
-          val index = OHToUInt(OHMasking.first(doPoll))
+        when (poll_arbiter.io.output.valid && io.queue_info_req.ready) {
+          val index = poll_arbiter.io.chosen
           when (inChain) {
             // Don't change queue in the middle of a chain.
             // Report error if we'd otherwise attempt it, just in case.
@@ -256,6 +258,7 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
           } otherwise {
             pollQueue := index
             io.queue_info_req.payload := index
+            poll_arbiter.io.output.ready := True
           }
 
           io.queue_info_req.valid := True
@@ -265,9 +268,18 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
     }
     val queryInfo = new State {
       whenIsActive {
-        when (io.queue_info_rsp.valid) {
+        when (io.queue_info_rsp.valid && !io.queue_info_rsp.payload.enabled) {
+          // Queue is disabled.
+          when (inChain) {
+            io.err := U(19)
+            inChain := False
+          }
+          needsPoll(pollQueue) := False
+          goto(poll)
+        } elsewhen (io.queue_info_rsp.valid) {
           queueAddr := io.queue_info_rsp.payload.desc
           queueSize := io.queue_info_rsp.payload.size
+          queueFunc := io.queue_info_rsp.payload.func
 
           when (!inChain) {
             // Allocate a write slot.
@@ -304,7 +316,7 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
         desc.dwordCount := U(4)
         desc.reqType := B"4'b0000"
         desc.poisoned := False
-        desc.requesterFunc := U(0)
+        desc.requesterFunc := queueFunc
         desc.requesterBus := U(0)
         desc.tag := U(1)
         desc.completerFunc := U(0)
@@ -422,7 +434,7 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
             // Descriptor holds writable iovec, so push it into a write slot.
             val iovecPos = message.numWriteIovecs
             // Discard iovecs beyond the supported amount.
-            when (iovecPos < descPerMessage) {
+            when (iovecPos < s.descriptorsPerMessage) {
               newMessage.numWriteIovecs := iovecPos + 1
               newMessage.writeLen := message.writeLen + descriptor.length.resized
 
@@ -442,6 +454,7 @@ case class VirtioQueuePoller(queueBits: BitCount, reassemblyPosBits: BitCount, d
             io.fetch_req.payload.length := descriptor.length
             io.fetch_req.payload.tag.queue := pollQueue
             io.fetch_req.payload.tag.slot := messageSlot
+            io.fetch_req.payload.func := queueFunc
             when (message.hasReadSlot) {
               // We already have a read slot, so fill it.
               io.fetch_req.payload.slot := message.readSlot

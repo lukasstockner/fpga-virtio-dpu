@@ -8,23 +8,25 @@ import spinal.lib.fsm.StateMachine
 import spinal.lib.fsm.State
 import spinal.lib.fsm.EntryPoint
 
-case class WriteIovecAddReq(queueBits: BitCount, descPerMessage: Int)
+case class WriteIovecAddReq(s: Settings)
     extends Bundle {
   // Which queue the iovec belongs to.
-  val queue = UInt(queueBits)
+  val queue = UInt(s.queueBits)
   // Which slot the iovec belongs to.
   val slot = UInt(1 bits)
   // The index of the iovec in the message.
-  val index = UInt(BigInt(descPerMessage - 1).bitLength bits)
+  val index = UInt(s.descriptorBits)
   // The address of the iovec.
   val addr = UInt(64 bits)
   // The length of the iovec.
   val length = UInt(32 bits)
 }
 
-case class MessageWriteReq(queueBits: BitCount) extends Bundle {
+case class MessageWriteReq(s: Settings) extends Bundle {
   // Which queue to write to.
-  val queue = UInt(queueBits)
+  val queue = UInt(s.queueBits)
+  // Which function the queue belongs to.
+  val func = UInt(8 bits)
   // Slot to write to.
   val slot = UInt(1 bits)
   // Which offset to start writing at.
@@ -35,9 +37,7 @@ case class MessageWriteReq(queueBits: BitCount) extends Bundle {
   val data = Bits(128 bits)
 }
 
-case class VirtioQueueWriter(queueBits: BitCount, descPerMessage: Int) extends Component {
-  assert((descPerMessage & (descPerMessage - 1)) == 0)
-  val numQueues = 1 << queueBits.value
+case class VirtioQueueWriter(s: Settings) extends Component {
   val io = new Bundle {
     val req = master Stream (Fragment(TLP(TLP_RQ_User())))
     val rsp = slave Stream (Fragment(TLP(TLP_RC_User())))
@@ -45,10 +45,10 @@ case class VirtioQueueWriter(queueBits: BitCount, descPerMessage: Int) extends C
     // Stream of write commands.
     // Sender must place all fields on the bus, raise valid, and then hold both steady until ready is asserted.
     // The sender MUST NOT deassert valid throughout the transfer, and must send the full expected amount.
-    val write = slave Stream (Fragment(MessageWriteReq(queueBits)))
+    val write = slave Stream (Fragment(MessageWriteReq(s)))
 
     // Channel for submitting iovec info.
-    val iovecs = slave Flow (WriteIovecAddReq(queueBits, descPerMessage))
+    val iovecs = slave Flow (WriteIovecAddReq(s))
 
     val err = out port UInt(8 bits)
   }
@@ -59,8 +59,8 @@ case class VirtioQueueWriter(queueBits: BitCount, descPerMessage: Int) extends C
   io.write.setBlocked()
 
   // Holds available write iovecs for each slot.
-  val iovec_addr_mem = Mem(UInt(64 bits), descPerMessage * 2 * numQueues)
-  val iovec_length_mem = Mem(UInt(32 bits), descPerMessage * 2 * numQueues)
+  val iovec_addr_mem = Mem(UInt(64 bits), s.descriptorsPerMessage * 2 * s.numQueues)
+  val iovec_length_mem = Mem(UInt(32 bits), s.descriptorsPerMessage * 2 * s.numQueues)
 
   val pushIndex = (io.iovecs.payload.queue ## io.iovecs.payload.slot ## io.iovecs.payload.index).asUInt
   iovec_addr_mem.write(pushIndex, io.iovecs.payload.addr, io.iovecs.valid)
@@ -68,9 +68,11 @@ case class VirtioQueueWriter(queueBits: BitCount, descPerMessage: Int) extends C
 
   val fsm = new StateMachine {
     // Which queue to write to.
-    val writeQueue = Reg(UInt(queueBits))
+    val writeQueue = Reg(UInt(s.queueBits))
     // Which slot to write to.
     val writeSlot = Reg(UInt(1 bits))
+    // Function that the queue belongs to.
+    val writeFunc = Reg(UInt(8 bits))
     // Which of the iovecs of that message to write to.
     val writeVec = Reg(UInt(io.iovecs.payload.index.getBitsWidth bits))
     // Position to write to, relative to the start of `writeVec`.
@@ -110,6 +112,7 @@ case class VirtioQueueWriter(queueBits: BitCount, descPerMessage: Int) extends C
           writeVec := 0
           writePos := io.write.payload.pos
           writeLength := io.write.payload.length
+          writeFunc := io.write.payload.func
           pendingData.assignDontCare()
           pendingSize := U(0)
           goto(seekIovec)
@@ -158,7 +161,7 @@ case class VirtioQueueWriter(queueBits: BitCount, descPerMessage: Int) extends C
         desc.dwordCount := (busLen + U(3))(11 downto 2).resized
         desc.reqType := B"4'b0001"
         desc.poisoned := False
-        desc.requesterFunc := U(0)
+        desc.requesterFunc := writeFunc
         desc.requesterBus := U(0)
         desc.requesterIdEnable := False
         desc.tag := U(5)
