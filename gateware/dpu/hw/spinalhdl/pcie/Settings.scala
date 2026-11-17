@@ -10,6 +10,7 @@ case class Settings(
     queueSize: Int,
     msiXVectors: Int, // per-function
     readBufferCount: Int,
+    opromPath: String,
     // TODO
     // messageSlotCount: Int,
 ) {

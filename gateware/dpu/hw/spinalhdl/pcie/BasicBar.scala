@@ -6,6 +6,7 @@ import spinal.core._
 import spinal.lib._
 import spinal.lib.fsm._
 import spinal.lib.bus.wishbone._
+import spinal.lib.misc.BinTools
 
 // Simplified version of PcieBar, which only support 1/2/4/8 byte reads/writes.
 //
@@ -37,7 +38,7 @@ import spinal.lib.bus.wishbone._
 // the bus is DW-addressed, so it's actually 1024B).
 // On top of that, there's 4 bits for which region is being targeted (to have some space for expansion),
 // as well as 8 bits for the function ID.
-case class PcieBasicBars() extends Component {
+case class PcieBasicBars(s: Settings) extends Component {
   val io = new Bundle {
     val req = slave Stream (Fragment(TLP(TLP_CQ_User())))
     val rsp = master Stream (Fragment(TLP(TLP_CC_User())))
@@ -59,6 +60,15 @@ case class PcieBasicBars() extends Component {
   io.rsp.payload.fragment.keep_dw := B(0)
   io.rsp.payload.fragment.user.discontinue := False
   io.rsp.payload.fragment.user.parity := B(0)
+
+  val opromData = Bits(32 bits)
+  if (s.opromPath.isEmpty()) {
+    opromData := 0
+  } else {
+    val oprom = Mem(Bits(32 bits), 32768)
+    BinTools.initRam(oprom, s.opromPath)
+    opromData := oprom.readSync(requestDescriptor.addressDW(14 downto 0), True)
+  }
 
   val activeRegion = UInt(4 bits)
   activeRegion := U(15)  // Invalid
@@ -161,6 +171,8 @@ case class PcieBasicBars() extends Component {
                 when (firstBE === B"4'b0000") {
                   // Zero-length read, can reply whatever, so don't bother with bus request
                   goto(replyRead)
+                } elsewhen (desc.bar === U(6)) {
+                  goto(waitOpromRead)
                 } otherwise {
                   goto(handleRead)
                 }
@@ -202,6 +214,11 @@ case class PcieBasicBars() extends Component {
         } otherwise {
           busTimeout.increment()
         }
+      }
+    }
+    val waitOpromRead: State = new State {
+      whenIsActive {
+        goto(replyRead)
       }
     }
     val replyRead: State = new State {
@@ -256,7 +273,8 @@ case class PcieBasicBars() extends Component {
 
         io.rsp.valid := True
         io.rsp.payload.last := True
-        io.rsp.payload.fragment.data := busData ## desc.asBits
+        val data = Mux(requestDescriptor.bar === U(6), opromData, busData)
+        io.rsp.payload.fragment.data := data ## desc.asBits
         io.rsp.payload.fragment.keep_dw := B"4'xF"
 
         when (io.rsp.fire) {

@@ -184,7 +184,7 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
 
   // Virtio
   cdPcie({
-    val bar = PcieBasicBars()
+    val bar = PcieBasicBars(s)
     bar.io.req << cqBus
     bar.io.rsp >> ccBus
 
