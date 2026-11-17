@@ -18,7 +18,7 @@ case class IovecFetchReq[T <: Data](tagType: HardType[T], s: Settings) extends B
   // Position in the buffer to read into.
   val pos = UInt(s.readBufferBits)
   // Slot to read into.
-  val slot = UInt(1 bits)
+  val slot = UInt(s.readSlotBits)
   // Function that the queue belongs to.
   val func = UInt(8 bits)
 }
@@ -32,7 +32,7 @@ case class IovecFetchRsp[T <: Data](tagType: HardType[T], s: Settings) extends B
 
 case class MessageReadReq(s: Settings) extends Bundle {
   // Slot to ready from
-  val slot = UInt(1 bits)
+  val slot = UInt(s.readSlotBits)
   // The first 128b chunk to read
   val pos = UInt(s.readBufferBlockBits)
   // The last 128b chunks to read (inclusive)
@@ -51,10 +51,10 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
     val read_rsp = master Stream (Fragment(Bits(128 bits)))
 
     // Supplies slot IDs to the poller (marks in-use on transfer)
-    val next_slot = master Stream(UInt(1 bits))
+    val next_slot = master Stream(UInt(s.readSlotBits))
 
     // Channel to receive commands to mark a slot as free
-    val free_cmds = slave Flow (UInt(1 bits))
+    val free_cmds = slave Flow (UInt(s.readSlotBits))
 
     val err = out port UInt(8 bits)
   }
@@ -71,19 +71,19 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
 
   // Holds incoming data from DMA reads of readable iovecs.
   // Has space for two full messages (one being read, one being processed).
-  val reassembly = Mem(Bits(128 bits), 2 * s.readBufferBlocks)
-  val reassemblyFree = Vec.fill(2)(Reg(Bool) init True)
+  val reassembly = Mem(Bits(128 bits), s.readBufferCount * s.readBufferBlocks)
+  val reassemblyUsed = Reg(Bits(s.readBufferCount bits)) init 0
 
-  val nextSlot = OHToUInt(OHMasking.first(reassemblyFree))
-  io.next_slot.valid := reassemblyFree.orR
+  val nextSlot = OHToUInt(OHMasking.first(~reassemblyUsed))
+  io.next_slot.valid := (~reassemblyUsed).orR
   // Only valid if at least one slot was free, so if 0 isn't, 1 must be.
   io.next_slot.payload := nextSlot
   when (io.next_slot.fire) {
-    reassemblyFree(nextSlot) := False
+    reassemblyUsed(nextSlot) := True
   }
 
   when (io.free_cmds.fire) {
-    reassemblyFree(io.free_cmds.payload) := True
+    reassemblyUsed(io.free_cmds.payload) := False
   }
 
   val reading = Reg(Bool) init False

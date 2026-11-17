@@ -18,7 +18,7 @@ case class MessageSlotEntry(s: Settings) extends Bundle {
   // Whether this message has a read slot
   val hasReadSlot = Bool()
   // Which read slot we're reading into (if any)
-  val readSlot = UInt(1 bits)
+  val readSlot = UInt(s.readSlotBits)
   // How many descriptors made up the message
   val numDesc = UInt(16 bits)
   // Which buffer ID the first descriptor had
@@ -40,7 +40,7 @@ case class MessageInfo(s: Settings) extends Bundle {
   // Whether the message has any read data
   val hasReadSlot = Bool()
   // Slot index for the VirtioQueueReader
-  val readSlot = UInt(1 bits)
+  val readSlot = UInt(s.readSlotBits)
   // Total length of all readable iovecs
   val readLen = UInt(s.readBufferBits)
   // Total length of all writeable iovecs
@@ -90,7 +90,7 @@ case class VirtioQueuePoller(s: Settings) extends Component {
     val fetch_rsp = slave Flow (IovecFetchRsp(readTagType, s))
 
     // Channel that provides the next free read buffer slot
-    val next_read_slot = slave Stream(UInt(1 bits))
+    val next_read_slot = slave Stream(UInt(s.readSlotBits))
 
     // Channel to send write iovec info the Writer.
     val write_iovecs = master Flow (WriteIovecAddReq(s))

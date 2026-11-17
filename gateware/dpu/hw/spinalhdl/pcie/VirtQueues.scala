@@ -76,7 +76,7 @@ case class MessageCompleteReq(s: Settings) extends Bundle {
   // Whether this message has a read slot
   val hasReadSlot = Bool()
   // Slot index for the VirtioQueueReader
-  val readSlot = UInt(1 bits)
+  val readSlot = UInt(s.readSlotBits)
 
   def toCompleter() : CompleteReq = {
     val req = CompleteReq(s)

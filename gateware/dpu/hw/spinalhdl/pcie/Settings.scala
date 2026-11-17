@@ -9,8 +9,8 @@ case class Settings(
     descriptorsPerMessage: Int,
     queueSize: Int,
     msiXVectors: Int, // per-function
+    readBufferCount: Int,
     // TODO
-    // readBufferCount: Int,
     // messageSlotCount: Int,
 ) {
     assert(numQueues <= 0x10000)
@@ -28,4 +28,5 @@ case class Settings(
     val readBufferBlockBits = BigInt(readBufferBlocks-1).bitCount bits
     val descriptorBits = BigInt(descriptorsPerMessage-1).bitCount bits
     val msiXVectorBits = BigInt(msiXVectors-1).bitCount bits
+    val readSlotBits = BigInt(readBufferCount-1).bitCount bits
 }
