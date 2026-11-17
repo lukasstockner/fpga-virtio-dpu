@@ -39,20 +39,15 @@ case class VirtioNetDevice(pcieS: pcie.Settings) extends Component {
   io.msg_info_req.setIdle()
   io.msg_info_rsp.setBlocked()
   io.packets_tx.setIdle()
+  io.packets_rx.foreach(_.setBlocked())
 
-  val rx_arbiter = StreamArbiterFactory.roundRobin.fragmentLock.build(Fragment(PacketData()), 3)
+  val arbiter = StreamArbiterFactory.roundRobin.noLock.build(Bool, 6)
+  arbiter.io.inputs.foreach(_.payload.assignDontCare())
   for (i <- 0 to 2) {
-    rx_arbiter.io.inputs(i) << io.packets_rx(i).continueWhen(io.msg_queues_ready(2*i))
+    arbiter.io.inputs(2*i).valid := io.msg_queues_ready(2*i) && io.packets_rx(i).valid
+    arbiter.io.inputs(2*i+1).valid := io.msg_queues_ready(2*i+1) && io.packets_tx.ready
   }
-  val packets_rx = rx_arbiter.io.output
-  packets_rx.setBlocked()
-
-  val tx_arbiter = StreamArbiterFactory.roundRobin.noLock.build((Bool), 3)
-  for (i <- 0 to 2) {
-    tx_arbiter.io.inputs(i).payload.assignDontCare()
-    tx_arbiter.io.inputs(i).valid := io.msg_queues_ready(2*i+1) && io.packets_tx.ready
-  }
-  tx_arbiter.io.output.setBlocked()
+  arbiter.io.output.setBlocked()
 
   val fsm = new StateMachine {
     val info = Reg(MessageInfo(pcieS))
@@ -61,28 +56,29 @@ case class VirtioNetDevice(pcieS: pcie.Settings) extends Component {
     // For the packet to be valid, it must at least have a virtio-net and an L2 header (12B and 14B), so we must
     // have at least two real fragments, so the most padding fragments we might need are three.
     val packetPadFragments = Reg(UInt(2 bits))
+    val pickedQueue = Reg(Bool)
     val func = Reg(UInt(pcieS.funcBits))
     val queue = Reg(UInt(pcieS.queueBits))
+    val packets_rx = io.packets_rx(func.resized)
     val init: State = new State with EntryPoint {
+      onEntry {
+        pickedQueue := False
+      }
       whenIsActive {
-        when (rx_arbiter.io.output.valid) {
-          func := rx_arbiter.io.chosen.resized
-          queue := (rx_arbiter.io.chosen ## U"1'b0").asUInt.resized
-          io.msg_info_req.push((rx_arbiter.io.chosen << 1).resized)
+        when (!pickedQueue && arbiter.io.output.valid) {
+          pickedQueue := True
+          arbiter.io.output.ready := True
+          func := (arbiter.io.chosen(2 downto 1)).resized
+          queue := arbiter.io.chosen.resized
+          io.msg_info_req.push(arbiter.io.chosen.resized)
           io.msg_info_rsp.ready := True
-          when(io.msg_info_rsp.fire) {
-            info := io.msg_info_rsp.payload
-            goto(rxHeader)
-          }
-        } elsewhen (tx_arbiter.io.output.valid) {
-          func := tx_arbiter.io.chosen.resized
-          queue := (tx_arbiter.io.chosen ## U"1'b1").asUInt.resized
-          io.msg_info_req.push((tx_arbiter.io.chosen ## U"1'b1").asUInt.resized)
-          io.msg_info_rsp.ready := True
-          when(io.msg_info_rsp.fire) {
-            tx_arbiter.io.output.ready := True
-            info := io.msg_info_rsp.payload
+        }
+        when(io.msg_info_rsp.fire) {
+          info := io.msg_info_rsp.payload
+          when(Mux(pickedQueue, queue, arbiter.io.chosen)(0)) {
             goto(txReq)
+          } otherwise {
+            goto(rxHeader)
           }
         }
       }
