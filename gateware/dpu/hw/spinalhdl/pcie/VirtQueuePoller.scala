@@ -426,9 +426,8 @@ case class VirtioQueuePoller(s: Settings) extends Component {
         } otherwise {
           // Descriptor is available.
 
-          when (!inChain) {
-            newMessage.id := descriptor.id
-          }
+          // Last descriptor wins.
+          newMessage.id := descriptor.id
 
           when (descriptor.flag_write) {
             // Descriptor holds writable iovec, so push it into a write slot.

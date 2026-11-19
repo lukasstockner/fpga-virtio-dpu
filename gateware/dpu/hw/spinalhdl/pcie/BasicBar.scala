@@ -7,6 +7,8 @@ import spinal.lib._
 import spinal.lib.fsm._
 import spinal.lib.bus.wishbone._
 import spinal.lib.misc.BinTools
+import java.nio.file.Paths
+import java.nio.file.Files
 
 // Simplified version of PcieBar, which only support 1/2/4/8 byte reads/writes.
 //
@@ -65,9 +67,10 @@ case class PcieBasicBars(s: Settings) extends Component {
   if (s.opromPath.isEmpty()) {
     opromData := 0
   } else {
-    val oprom = Mem(Bits(32 bits), 32768)
+    val size = roundUp(Files.size(Paths.get(s.opromPath)), 4096) / 4
+    val oprom = Mem(Bits(32 bits), size)
     BinTools.initRam(oprom, s.opromPath)
-    opromData := oprom.readSync(requestDescriptor.addressDW(14 downto 0), True)
+    opromData := oprom.readSync(requestDescriptor.addressDW.resized, True)
   }
 
   val activeRegion = UInt(4 bits)
