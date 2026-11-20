@@ -572,7 +572,7 @@ class VirtQueue:
             desc = Descriptor(await self.desc_mem.read(16 * self.next_used, 16))
             if not desc.check_used(self.driver_wrap):
                 if first:
-                    self.log.warning("No used descriptor after interrupt")
+                    self.log.warning(f"No used descriptor after interrupt at {self.next_used}")
                 return
             first = False
 
@@ -597,14 +597,18 @@ class VirtQueue:
                 await self.do_notify()
                 self.descriptor_freed.clear()
                 await self.descriptor_freed.wait()
+
+            id = random.randint(0, 65535)
+            while id in self.inflight:
+                id = random.randint(0, 65535)
+
             first = None
             first_pos = None
-            length = 0
             for n, (handle, write, buf) in enumerate(iovecs):
                 desc = Descriptor()
                 desc.addr = buf.get_absolute_address(0)
                 desc.length = buf.size
-                desc.id = 0xffff
+                desc.id = id if n == len(iovecs)-1 else 0xffff
                 desc.write = write
                 desc.next = (n+1) != len(iovecs)
                 desc.set_avail(self.device_wrap)
@@ -616,10 +620,6 @@ class VirtQueue:
                 self.bump_next_avail()
 
             assert first is not None and first_pos is not None
-            id = random.randint(0, 65535)
-            while id in self.inflight:
-                id = random.randint(0, 65535)
-            first.id = id
 
             self.inflight[id] = [(handle, buf) for (handle, write, buf) in iovecs]
             self.free_descriptors -= len(iovecs)
