@@ -28,6 +28,8 @@ case class VirtioQueueCompleter(s: Settings) extends Component {
 
     val msix_trigger = master Flow(MsiXTrigger(s))
 
+    val queue_reset = slave Stream (UInt(s.queueBits))
+
     val queue_info_req = master Stream (UInt(s.queueBits))
     val queue_info_rsp = slave Flow (VirtioQueueInfo())
   }
@@ -38,11 +40,14 @@ case class VirtioQueueCompleter(s: Settings) extends Component {
   // Tracks which descriptor position we will mark as used next within each queue.
   val queuePtrs = Mem(UInt(16 bits), s.numQueues)
   queuePtrs.init((0 until s.numQueues).map(_ => U(0)))
+  val queuePtrWrite = queuePtrs.writePort()
+  queuePtrWrite.setIdle()
 
   io.req.setIdle()
   io.rsp.setBlocked()
   io.queue_info_req.setIdle()
   io.msix_trigger.setIdle()
+  io.queue_reset.setBlocked()
 
   // Queue for completion requests.
   val cmds = StreamFifo(CompleteReq(s), 4)
@@ -65,6 +70,13 @@ case class VirtioQueueCompleter(s: Settings) extends Component {
           io.queue_info_req.payload := cmds.io.pop.payload.queue
           io.queue_info_req.valid := True
           goto(sendHeader)
+        }
+        when (io.queue_reset.valid) {
+          wrapCounter(io.queue_reset.payload) := True
+          queuePtrWrite.valid := True
+          queuePtrWrite.payload.address := io.queue_reset.payload
+          queuePtrWrite.payload.data := U(0)
+          io.queue_reset.ready := True
         }
       }
     }
@@ -144,11 +156,9 @@ case class VirtioQueueCompleter(s: Settings) extends Component {
             nextPtrWrap := nextPtr - queueInfo.size
             wrapCounter(entry.queue) := ~wrapCounter(entry.queue)
           }
-          queuePtrs.write(
-            entry.queue,
-            nextPtrWrap.resize(16 bits),
-            ConditionalContext.isTrue()
-          )
+          queuePtrWrite.valid := True
+          queuePtrWrite.payload.address := entry.queue
+          queuePtrWrite.payload.data := nextPtrWrap.resize(16 bits)
           // TODO: Check if device has suppressed notifications (not mandatory, would require a DMA read)
           io.msix_trigger.payload.func := queueInfo.func.resized
           io.msix_trigger.payload.vector := queueInfo.msix_vector.resized

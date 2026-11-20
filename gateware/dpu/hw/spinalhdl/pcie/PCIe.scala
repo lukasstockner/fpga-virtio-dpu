@@ -196,7 +196,7 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
     config.io.queue_info_req << queues.io.queue_info_req
     config.io.queue_info_rsp >> queues.io.queue_info_rsp
     config.io.queue_kick >> queues.io.queue_kick
-    config.io.queue_reset.ready := True // TODO
+    config.io.queue_reset >> queues.io.queue_reset
 
     val reset_vf = Counter(252)
     ip.io.cfg.vf_flr_func_num := reset_vf.value + 4

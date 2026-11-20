@@ -85,6 +85,10 @@ case class VirtioQueuePoller(s: Settings) extends Component {
     // Indication that a VQ has a message ready for processing
     val queue_ready = out Bits(s.numQueues bits)
 
+    val queue_reset = slave Stream (UInt(s.queueBits))
+    // Used by the queue reset mechanism to free associated read buffers
+    val read_free_cmds = master Stream (UInt(s.readSlotBits))
+
     // Channel to issue iovec read commands and receive completion info
     val fetch_req = master Stream (IovecFetchReq(readTagType, s))
     val fetch_rsp = slave Flow (IovecFetchRsp(readTagType, s))
@@ -114,6 +118,8 @@ case class VirtioQueuePoller(s: Settings) extends Component {
   io.fetch_req.setIdle()
   io.next_read_slot.setBlocked()
   io.write_iovecs.setIdle()
+  io.read_free_cmds.setIdle()
+  io.queue_reset.setBlocked()
 
   // Tracks whether we need to poll this queue.
   val needsPoll = Reg(Bits(s.numQueues bits)) init B(0)
@@ -124,6 +130,8 @@ case class VirtioQueuePoller(s: Settings) extends Component {
   // Tracks which descriptor position to poll next within each queue.
   val queuePtrs = Mem(UInt(16 bits), s.numQueues)
   queuePtrs.init((0 until s.numQueues).map(_ => U(0)))
+  val queuePtrWrite = queuePtrs.writePort()
+  queuePtrWrite.setIdle()
 
   // Tracks whether the given VQ is known to need a reassembly memory.
   val blockedByReassembly = Reg(Bits(s.numQueues bits)) init B(0)
@@ -134,6 +142,9 @@ case class VirtioQueuePoller(s: Settings) extends Component {
   val slotFree = slots.map(_.map(!_.ready).orR).asBits
 
   val slotQueues = (0 until s.numQueues).map(_ => StreamFifo(UInt(1 bits), 2)).toList
+  val slotQueueFlush = Bits(s.numQueues bits)
+  slotQueueFlush := B(0)
+  slotQueues.zipWithIndex.foreach{case (queue, i) => queue.io.flush := slotQueueFlush(i)}
   val slotQueuePush = Vec.fill(s.numQueues)(Stream(UInt(1 bits)))
   val slotQueuePop = Vec.fill(s.numQueues)(Stream(UInt(1 bits)))
   slotQueuePush.zip(slotQueuePop).zip(slotQueues).foreach{ case ((push, pop), queue) => {
@@ -231,6 +242,8 @@ case class VirtioQueuePoller(s: Settings) extends Component {
     slot.ready := False
   }
 
+  val queueResetSlot = Reg(UInt(1 bits))
+
   val poll_arbiter = StreamArbiterFactory.roundRobin.noLock.build((Bool), s.numQueues)
   poll_arbiter.io.inputs.foreach(_.payload.assignDontCare())
   poll_arbiter.io.inputs.zipWithIndex.foreach{case (s, q) => s.valid := doPoll(q)}
@@ -246,7 +259,17 @@ case class VirtioQueuePoller(s: Settings) extends Component {
     // Entry point state: Check if we have a chain to poll, and if yes, fetch its descriptor region address.
     val poll: State = new State with EntryPoint {
       whenIsActive {
-        when (poll_arbiter.io.output.valid && io.queue_info_req.ready) {
+        when (io.queue_reset.valid) {
+          wrapCounter(io.queue_reset.payload) := True
+          needsPoll(io.queue_reset.payload) := False
+          blockedByReassembly(io.queue_reset.payload) := False
+          slotQueueFlush(io.queue_reset.payload) := True
+          queueResetSlot := U(0)
+          queuePtrWrite.valid := True
+          queuePtrWrite.payload.address := io.queue_reset.payload
+          queuePtrWrite.payload.data := U(0)
+          goto(resetQueueSlot)
+        } elsewhen (poll_arbiter.io.output.valid && io.queue_info_req.ready) {
           val index = poll_arbiter.io.chosen
           when (inChain) {
             // Don't change queue in the middle of a chain.
@@ -263,6 +286,24 @@ case class VirtioQueuePoller(s: Settings) extends Component {
 
           io.queue_info_req.valid := True
           goto(queryInfo)
+        }
+      }
+    }
+    val resetQueueSlot = new State {
+      whenIsActive {
+        val slot = slots(io.queue_reset.payload)(queueResetSlot)
+        when (slot.hasReadSlot) {
+          io.read_free_cmds.payload := slot.readSlot
+          io.read_free_cmds.valid := True
+        }
+        when (!slot.hasReadSlot || io.read_free_cmds.fire) {
+          slot.ready := False
+          when (queueResetSlot === U(1)) {
+            io.queue_reset.ready := True
+            goto(poll)
+          } otherwise {
+            queueResetSlot := queueResetSlot + 1
+          }
         }
       }
     }
@@ -510,7 +551,9 @@ case class VirtioQueuePoller(s: Settings) extends Component {
           when (consumedDesc) {
             val nextQueuePtr = queuePtr + 1
             val wrapQueuePtr = Mux(nextQueuePtr === queueSize, U(0), nextQueuePtr)
-            queuePtrs.write(pollQueue, Mux(nextQueuePtr === queueSize, U(0), nextQueuePtr))
+            queuePtrWrite.valid := True
+            queuePtrWrite.payload.address := pollQueue
+            queuePtrWrite.payload.data := Mux(nextQueuePtr === queueSize, U(0), nextQueuePtr)
             when (nextQueuePtr === queueSize) {
               wrapCounter(pollQueue) := ~wrapCounter(pollQueue)
             }

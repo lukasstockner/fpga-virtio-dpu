@@ -113,6 +113,7 @@ case class VirtioQueues(s: Settings) extends Component {
 
     // Signal to process the VQ with the given ID
     val queue_kick = slave Flow(UInt(s.queueBits))
+    val queue_reset = slave Stream (UInt(s.queueBits))
 
     // Indication that a VQ has a message ready for processing
     val queue_ready = out Bits(s.numQueues bits)
@@ -147,10 +148,19 @@ case class VirtioQueues(s: Settings) extends Component {
   reader.io.fetch_req << poller.io.fetch_req
   reader.io.fetch_rsp >> poller.io.fetch_rsp
   reader.io.next_slot >> poller.io.next_read_slot
-  reader.io.free_cmds << io.queue_complete.toFlowFire.takeWhen(io.queue_complete.payload.hasReadSlot).map(_.toReader())
   reader.io.err <> io.readerErr
   reader.io.read_req << io.message_read_req
   reader.io.read_rsp >> io.message_read_rsp
+  val reader_free_cmds = io.queue_complete.toFlowFire.takeWhen(io.queue_complete.payload.hasReadSlot).map(_.toReader())
+  when (reader_free_cmds.valid) {
+    reader.io.free_cmds.valid := True
+    reader.io.free_cmds.payload := reader_free_cmds.payload
+    poller.io.read_free_cmds.ready := False
+  } otherwise {
+    reader.io.free_cmds.valid := poller.io.read_free_cmds.valid
+    reader.io.free_cmds.payload := poller.io.read_free_cmds.payload
+    poller.io.read_free_cmds.ready := True
+  }
 
   // FSM for performing DMA writes.
   val writer = VirtioQueueWriter(s)
@@ -178,6 +188,34 @@ case class VirtioQueues(s: Settings) extends Component {
   demux.io.c >> completer.io.rsp
   demux.io.d >> writer.io.rsp
   demux.io.joined << io.rsp
+
+  // Reset FSM
+  val reset_fsm = new StateMachine {
+    io.queue_reset.setBlocked()
+    poller.io.queue_reset.setIdle()
+    poller.io.queue_reset.payload := io.queue_reset.payload
+    completer.io.queue_reset.setIdle()
+    completer.io.queue_reset.payload := io.queue_reset.payload
+    val resetPoller: State = new State with EntryPoint {
+      whenIsActive {
+        when (io.queue_reset.valid) {
+          poller.io.queue_reset.valid := True
+          when (poller.io.queue_reset.fire) {
+            goto(resetCompleter)
+          }
+        }
+      }
+    }
+    val resetCompleter = new State {
+      whenIsActive {
+        completer.io.queue_reset.valid := True
+        when (completer.io.queue_reset.fire) {
+          io.queue_reset.ready := True
+          goto(resetPoller)
+        }
+      }
+    }
+  }
 
   /* To avoid blocking the single descriptor-poller that's shared across all VQs,
    * we keep it light and handle further processing elsewhere.
