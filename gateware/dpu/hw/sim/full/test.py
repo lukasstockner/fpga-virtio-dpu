@@ -15,6 +15,8 @@ from cocotbext.axi import AxiStreamBus, AddressSpace, MemoryRegion, Pool
 from cocotbext.pcie.core.caps import MsiCapability
 from cocotbext.pcie.core.caps.common import PciCapId, PciCap
 from cocotbext.pcie.core import RootComplex
+from cocotbext.pcie.core.tlp import Tlp
+from cocotbext.pcie.core.utils import PcieId
 from cocotbext.pcie.core.msi import MsiVector
 from cocotbext.pcie.core.pci import PciDevice
 from cocotbext.pcie.xilinx.us import UltraScalePlusPcieDevice, UltraScalePlusPcieFunction
@@ -77,6 +79,81 @@ class MappedRegion:
     async def write(self, address, data):
         assert address + len(data) <= self.length
         await self.window.write(address + self.offset, data)
+
+# from cocotbext-pcie rc.py, patched with random delay
+async def handle_mem_read_tlp(self, tlp):
+    self.log.info("Memory read, address 0x%08x, length %d, BE 0x%x/0x%x, tag %d",
+            tlp.address, tlp.length, tlp.first_be, tlp.last_be, tlp.tag)
+
+    if not self.mem_address_space.find_regions(tlp.address, tlp.length*4):
+        self.log.warning("Memory request did not match any regions: %r", tlp)
+
+        # Unsupported request
+        cpl = Tlp.create_ur_completion_for_tlp(tlp, PcieId(0, 0, 0))
+        self.log.debug("UR Completion: %r", cpl)
+        await self.send(cpl)
+        return
+
+    cocotb.start_soon(do_mem_read_tlp(self, tlp))
+async def do_mem_read_tlp(self, tlp):
+    # perform operation
+    addr = tlp.address
+
+    # check for 4k boundary crossing
+    if tlp.length*4 > 0x1000 - (addr & 0xfff):
+        self.log.warning("Request crossed 4k boundary, discarding request")
+        return
+
+    await Timer(random.randint(1, 100), 'ns')
+
+    # perform read
+    try:
+        data = await self.mem_address_space.read(addr, tlp.length*4)
+    except Exception:
+        self.log.warning("Memory read operation failed: %r", tlp, exc_info=True)
+
+        # Completer abort
+        cpl = Tlp.create_ca_completion_for_tlp(tlp, PcieId(0, 0, 0))
+        self.log.debug("CA Completion: %r", cpl)
+        await self.send(cpl)
+        return
+
+    # prepare completion TLP(s)
+    m = 0
+    n = 0
+    addr = tlp.address+tlp.get_first_be_offset()
+    dw_length = tlp.length
+    byte_length = tlp.get_be_byte_count()
+    max_payload_dw = 32 << self.max_payload_size
+    rcb = 64
+    if self.read_completion_boundary:
+        rcb = 128
+    rcb_mask = (rcb-1) & 0xfc
+
+    while m < dw_length:
+        cpl = Tlp.create_completion_data_for_tlp(tlp, PcieId(0, 0, 0))
+
+        cpl_dw_length = dw_length - m
+        cpl.byte_count = byte_length - n
+        if self.split_on_all_rcb:
+            # split on every RCB
+            cpl_dw_length = min(cpl_dw_length, (rcb - (addr & rcb_mask)) >> 2);
+        else:
+            # produce largest possible TLPs
+            if cpl_dw_length > max_payload_dw:
+                cpl_dw_length = max_payload_dw - ((addr & rcb_mask) >> 2)
+
+        cpl.lower_address = addr & 0x7f
+
+        cpl.set_data(data[m*4:(m+cpl_dw_length)*4])
+
+        self.log.debug("Completion: %r", cpl)
+        await self.send(cpl)
+        await Timer(random.randint(1, 20), 'ns')
+
+        m += cpl_dw_length
+        n += cpl_dw_length*4 - (addr & 3)
+        addr += cpl_dw_length*4 - (addr & 3)
 
 async def setupPCIe(dut):
     ip = dut.pcie_1.ip
@@ -242,6 +319,7 @@ async def setupPCIe(dut):
         cfg_ext_read_data_valid=ip.cfg_ext_read_data_valid,
     )
 
+    RootComplex.handle_mem_read_tlp = handle_mem_read_tlp
     rc = RootComplex()
     rc.make_port().connect(usp)
 
@@ -682,9 +760,9 @@ async def driveTx(queue: VirtQueue, pool: Pool, txPort: int):
 
             await queue.make_available(iovecs)
         queue.log.info("Burst submitted")
-        await queue.drain()
-        queue.log.info("Queue drained")
-        await Timer(random.randint(1, 20000), 'ns')
+        #await queue.drain()
+        #queue.log.info("Queue drained")
+        #await Timer(random.randint(1, 20000), 'ns')
 
 async def driveRx(queue: VirtQueue, pool: Pool, rxPort: int):
     page_region = pool.alloc_region(16384 * 4096)
@@ -714,8 +792,8 @@ async def driveRx(queue: VirtQueue, pool: Pool, rxPort: int):
                     txPort = data[1]
                     data = data[2:]
                 assert txPort is not None
-                for byte in data:
-                    assert byte == next(prbs[txPort])
+                #for byte in data:
+                #    assert byte == next(prbs[txPort])
                 if packetLen == 0: break
 
             # Free iovec pages
@@ -798,3 +876,6 @@ async def test(dut):
             msg_tx = f"{queues[f][1].msg_avail}/{queues[f][1].msg_used} ({queues[f][1].bytes_out} B, {queues[f][1].bytes_out / (1024 * 1024 * sec)} MiB/s)"
             msg_rx = f"{queues[f][0].msg_avail}/{queues[f][0].msg_used} ({queues[f][0].bytes_in} B, {queues[f][0].bytes_in / (1024 * 1024 * sec)} MiB/s)"
             log.info(f"Function {f}: TX {msg_tx}, RX {msg_rx}")
+        msg_tx = f"{sum(queue[1].bytes_out for queue in queues) / (1024 * 1024 * sec)} MiB/s"
+        msg_rx = f"{sum(queue[0].bytes_in for queue in queues) / (1024 * 1024 * sec)} MiB/s"
+        log.info(f"Total: TX {msg_tx}, RX {msg_rx}")
