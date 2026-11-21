@@ -11,10 +11,10 @@ import spinal.lib.fsm.EntryPoint
 case class MessageSlotEntry(s: Settings) extends Bundle {
   // How many write iovecs we have (holds 0..descPerMessage, inclusive)
   val numWriteIovecs = UInt(s.descriptorBits + (1 bits))
+  // How many of the read iovecs are still outstanding
+  val numOutstandingReadIovecs = UInt(s.descriptorBits + (1 bits))
   // Whether the message is fully polled
   val ready = Bool()
-  // Whether the message's iovec reads (if any) are complete
-  val readReady = Bool()
   // Whether this message has a read slot
   val hasReadSlot = Bool()
   // Which read slot we're reading into (if any)
@@ -91,7 +91,7 @@ case class VirtioQueuePoller(s: Settings) extends Component {
 
     // Channel to issue iovec read commands and receive completion info
     val fetch_req = master Stream (IovecFetchReq(readTagType, s))
-    val fetch_rsp = slave Flow (IovecFetchRsp(readTagType, s))
+    val fetch_rsp = slave Flow (readTagType)
 
     // Channel that provides the next free read buffer slot
     val next_read_slot = slave Stream(UInt(s.readSlotBits))
@@ -168,6 +168,17 @@ case class VirtioQueuePoller(s: Settings) extends Component {
   val newMessage = CombInit(message)
   message := newMessage
 
+  // Helpers for correctly incrementing/decrementing the outstanding read request count.
+  val incOutstandingReads = Bool()
+  incOutstandingReads := False
+  val decOutstandingReads = Bool()
+  decOutstandingReads := False
+  when (incOutstandingReads && !decOutstandingReads) {
+    newMessage.numOutstandingReadIovecs := message.numOutstandingReadIovecs + 1
+  } elsewhen (decOutstandingReads && !incOutstandingReads) {
+    newMessage.numOutstandingReadIovecs := message.numOutstandingReadIovecs - 1
+  }
+
   // Which queue is being polled.
   val pollQueue = Reg(UInt(s.queueBits))
   // How many entries the queue holds.
@@ -194,7 +205,7 @@ case class VirtioQueuePoller(s: Settings) extends Component {
   io.info_rsp.payload.id := infoSlot.id
   io.info_rsp.valid := io.info_req.valid && slotQueuePop(io.info_req.payload).valid
   slotQueuePop(io.info_req.payload).ready := io.info_rsp.fire
-  io.queue_ready := slots.zip(slotQueuePop).map{ case (slots, pop) => pop.valid && slots(pop.payload).ready && slots(pop.payload).readReady }.asBits
+  io.queue_ready := slots.zip(slotQueuePop).map{ case (slots, pop) => pop.valid && slots(pop.payload).ready && slots(pop.payload).numOutstandingReadIovecs === U(0) }.asBits
 
   // Handle read request completions
   when(io.fetch_rsp.fire) {
@@ -202,9 +213,10 @@ case class VirtioQueuePoller(s: Settings) extends Component {
     // However, they might arrive while another request is issued,
     // or while processing write iovecs, or after the message was
     // completely polled.
+    // Additionally, they might arrive out of order.
     //
-    // We detect whether the read is complete by comparing the number of read
-    // bytes with the total length.
+    // We detect whether the read is complete by tracking the number of outstanding
+    // read requests.
     // However, as we might still be adding new read iovecs, this needs some
     // care regarding ordering.
     //
@@ -217,15 +229,12 @@ case class VirtioQueuePoller(s: Settings) extends Component {
     // Otherwise, the completion must be for the message currently being polled.
     // In that case, do the same for `newMessage`. This also handles the corner
     // case where the message is being written to `slots` in the same cycle.
-    val pos = io.fetch_rsp.payload.pos
-    val tag = io.fetch_rsp.payload.tag
+    val tag = io.fetch_rsp.payload
     val slot = slots(tag.queue)(tag.slot)
     when (slot.ready) {
       // Message is ready, so write to slot.
-      slot.readReady := (slot.readLen === pos)
+      slot.numOutstandingReadIovecs := slot.numOutstandingReadIovecs - 1
     } otherwise {
-      // Message is not ready, so we must still be polling it.
-      newMessage.readReady := (newMessage.readLen === pos)
       // Ensure this does indeed belong to the current message
       when (tag.queue =/= pollQueue) {
         io.err := U(19)
@@ -233,6 +242,8 @@ case class VirtioQueuePoller(s: Settings) extends Component {
       when (tag.slot =/= messageSlot) {
         io.err := U(20)
       }
+      // Message is not ready, so we must still be polling it.
+      decOutstandingReads := True
     }
   }
 
@@ -327,9 +338,9 @@ case class VirtioQueuePoller(s: Settings) extends Component {
             // We can only be here if at least one slot was free, so if 0 isn't, 1 must be.
             messageSlot := Mux(!slots(pollQueue)(0).ready, U(0), U(1))
             // Initialize slot.
+            newMessage.numOutstandingReadIovecs := U(0)
             newMessage.numWriteIovecs := U(0)
             newMessage.ready.assignDontCare()
-            newMessage.readReady := True  // Starts as True, in case we never read anything
             newMessage.hasReadSlot := False
             newMessage.readSlot.assignDontCare()
             newMessage.numDesc := U(0)
@@ -505,7 +516,7 @@ case class VirtioQueuePoller(s: Settings) extends Component {
               when (io.fetch_req.fire) {
                 // Advance read buffer position
                 newMessage.readLen := message.readLen + descriptor.length.resized
-                newMessage.readReady := False
+                incOutstandingReads := True
                 when (newMessage.readLen < message.readLen) {
                   // Overflow
                   io.err := U(16)
@@ -532,7 +543,7 @@ case class VirtioQueuePoller(s: Settings) extends Component {
               io.fetch_req.payload.pos := U(0)
               when (io.fetch_req.fire) {
                 newMessage.readLen := descriptor.length.resized
-                newMessage.readReady := False
+                incOutstandingReads := True
 
                 consumedDesc := True
                 goto(poll)

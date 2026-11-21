@@ -23,13 +23,6 @@ case class IovecFetchReq[T <: Data](tagType: HardType[T], s: Settings) extends B
   val func = UInt(8 bits)
 }
 
-case class IovecFetchRsp[T <: Data](tagType: HardType[T], s: Settings) extends Bundle {
-  // Tag of the corresponding request.
-  val tag = tagType()
-  // Length of data that is currently in the buffer.
-  val pos = UInt(s.readBufferBits)
-}
-
 case class MessageReadReq(s: Settings) extends Bundle {
   // Slot to ready from
   val slot = UInt(s.readSlotBits)
@@ -39,13 +32,24 @@ case class MessageReadReq(s: Settings) extends Bundle {
   val end = UInt(s.readBufferBlockBits)
 }
 
+case class InflightReadInfo[T <: Data](tagType: HardType[T], s: Settings) extends Bundle {
+  // Position in the buffer to read into.
+  val pos = UInt(s.readBufferBits)
+  // Slot to read into.
+  val slot = UInt(s.readSlotBits)
+  // Opaque tag to use when signaling completion.
+  val tag = tagType()
+  // Which request tag this belongs.
+  val requestTag = UInt(s.concurrentReadRequestBits)
+}
+
 case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) extends Component {
   val io = new Bundle {
     val req = master Stream (Fragment(TLP(TLP_RQ_User())))
     val rsp = slave Stream (Fragment(TLP(TLP_RC_User())))
 
     val fetch_req = slave Stream (IovecFetchReq(tagType, s))
-    val fetch_rsp = master Flow (IovecFetchRsp(tagType, s))
+    val fetch_rsp = master Flow (tagType)
 
     val read_req = slave Stream (MessageReadReq(s))
     val read_rsp = master Stream (Fragment(Bits(128 bits)))
@@ -111,10 +115,153 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
     }
   }
 
-  val fsm = new StateMachine {
-    // TODO: Could maybe just use requests.io.pop.payload and only pop at the end?
-    val entry = Reg(requests.io.pop.payloadType)
+  // For each request (MessageReadReq), we may end up sending multiple
+  // reads over the PCIe bus. The host may complete them out of order,
+  // and we need to know when the last one arrived.
+  // Therefore, each request gets a tag, and we store the number of reads
+  // that the request consists of, as well as the number already received.
+  // It's not as easy as just counting up and down in a single register,
+  // because we might issue later reads (and count up) while earlier reads
+  // are already completing.
+  val inflightRequestTags = Reg(Bits(s.numConcurrentReadRequests bits)) init 0
+  val inflightRequestTotalReads = Vec.fill(s.numConcurrentReadRequests)(Reg(UInt(s.concurrentReadBits)))
+  val inflightRequestDoneReads = Vec.fill(s.numConcurrentReadRequests)(Reg(UInt(s.concurrentReadBits)))
 
+  val availableReadTagQueue = StreamFifo(UInt(s.concurrentReadBits), s.numConcurrentReads)
+  availableReadTagQueue.io.push.setIdle()
+  availableReadTagQueue.io.pop.setBlocked()
+  val inflightEntries = Mem(InflightReadInfo(tagType, s), s.numConcurrentReads)
+
+  val issuer = new Area {
+    val availableRequestTags = ~inflightRequestTags
+    val newRequestTagReady = availableRequestTags.orR
+    val newRequestReady = requests.io.pop.valid && newRequestTagReady
+    val newReadTagReady = availableReadTagQueue.io.pop.valid
+
+    val entryReg = Reg(IovecFetchReq(tagType, s))
+    val requestTagReg = Reg(UInt(s.concurrentReadRequestBits))
+    val totalReadReg = Reg(UInt(s.concurrentReadBits))
+    val haveRequest = Reg(Bool) init False
+    val entry = Mux(haveRequest, entryReg, requests.io.pop.payload)
+    val requestTag = Mux(haveRequest, requestTagReg, OHToUInt(OHMasking.first(availableRequestTags)))
+    val totalReadsInc = Mux(haveRequest, totalReadReg + 1, U(1))
+
+    when ((haveRequest || newRequestReady) && newReadTagReady) {
+      val readTag = availableReadTagQueue.io.pop.payload
+
+      // A single read request may not extend past the end of the page, and may not exceed 512B (MRRS).
+      // Additionally, of course we don't want to read past the end of the iovec.
+      val addrInPage = entry.addr(11 downto 0)
+      val pageMaxLen = U"13'x1000" - addrInPage
+      // TODO: Pass in value of MRRS instead of hardcoding
+      val mrrs = U(512)
+      val readLength = pageMaxLen.min(mrrs).min(entry.length).resize(13 bits)
+      when (readLength === U(0)) {
+        io.err := U(2)
+      }
+
+      val nextEntry = CombInit(entry)
+      nextEntry.allowOverride()
+      nextEntry.addr := entry.addr + readLength
+      nextEntry.pos := entry.pos + readLength
+      nextEntry.length := entry.length - readLength
+
+      val desc = PcieRQDescriptor()
+      desc.addressType := B"2'b00"
+      desc.addressDW := entry.addr(63 downto 2)
+      // We may have a partial DW at the start and/or at the end due to alignment.
+      // Therefore, to compute the total number, we
+      // a) pretend that the padding bytes at the start are part of the request
+      // b) round up to a full DW at the end
+      // c) divide by 4
+      val prefixLen = entry.addr(1 downto 0)
+      val busLen = prefixLen + readLength
+      desc.dwordCount := (busLen + U(3))(12 downto 2)
+      desc.reqType := B"4'b0000"
+      desc.poisoned := False
+      desc.requesterFunc := entry.func
+      desc.requesterBus := U(0)
+      desc.requesterIdEnable := False
+      desc.tag := U(16) + readTag.resize(8 bits)
+      desc.completerFunc := U(0)
+      desc.completerBus := U(0)
+      desc.tc := B(0)
+      desc.attrs.noSnoop := False
+      // TODO: Should probably be enabled for all our TLPs (not just here)
+      desc.attrs.idBasedOrdering := True
+      // Buffer must be valid from when it was made available to when we mark it used,
+      // so no need to enforce ordering here - we know we won't mark it used until this is done.
+      desc.attrs.relaxedOrdering := True
+      desc.forceECRC := False
+
+      io.req.valid := True
+      io.req.payload.last := True
+      io.req.payload.fragment.data := desc.asBits
+      io.req.payload.fragment.keep_dw := B"4'b1111"
+      // Build first and last DW byte masks.
+      io.req.payload.fragment.user.first_be := readLength.mux(
+          0 -> B"4'b0000",
+          1 -> B"4'b0001",
+          2 -> B"4'b0011",
+          3 -> B"4'b0111",
+          default -> B"4'b1111"
+        ) |<< prefixLen
+      when (busLen > U(4)) {
+        io.req.payload.fragment.user.last_be := busLen(1 downto 0).mux(
+            0 -> B"4'b1111", // Read end is aligned
+            1 -> B"4'b0001",
+            2 -> B"4'b0011",
+            3 -> B"4'b0111",
+          )
+      } otherwise {
+        // Single-DW read
+        io.req.payload.fragment.user.last_be := B"4'b0000"
+      }
+
+      when (io.req.fire) {
+        // Use up an inflight read tag
+        availableReadTagQueue.io.pop.ready := True
+        // Remember info
+        val info = InflightReadInfo(tagType, s)
+        info.pos := entry.pos
+        info.slot := entry.slot
+        info.tag := entry.tag
+        info.requestTag := requestTag
+        inflightEntries.write(readTag, info, ConditionalContext.isTrue())
+
+        // Use up the inflight request tag
+        inflightRequestTags(requestTag) := True
+
+        when (!haveRequest) {
+          // First read of this request.
+
+          // Pop from request buffer.
+          requests.io.pop.ready := True
+
+          // Init counters.
+          inflightRequestDoneReads(requestTag) := U(0, s.concurrentReadBits)
+          // Set all at first to avoid premature completion.
+          inflightRequestTotalReads(requestTag).setAll()
+        }
+
+        // Check if we need to issue more requests
+        when (nextEntry.length === 0) {
+          // We're done.
+          haveRequest := False
+          // Set actual total-read count.
+          inflightRequestTotalReads(requestTag) := totalReadsInc
+        } otherwise {
+          // Go for another round
+          haveRequest := True
+          entryReg := nextEntry
+          requestTagReg := requestTag
+          totalReadReg := totalReadsInc
+        }
+      }
+    }
+  }
+
+  val receiver = new StateMachine {
     // Helper for writing received data to our memory.
     //
     // The tricky part is realignment:
@@ -135,19 +282,25 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
     writeData := B(0)
     writeLen := U(0)
 
+    val writePosReg = Reg(UInt(s.readBufferBits))
+    val writeSlotReg = Reg(UInt(s.readSlotBits))
+    val writePos = CombInit(writePosReg)
+    val writeSlot = CombInit(writeSlotReg)
+    val nextWritePos = CombInit(writePos)
+
     val writePendingData = Reg(Bits(128 bits)) init B(0)  // Pending data for the next write.
     val writePendingMask = Reg(Bits(16 bits)) init B(0)  // Pending mask for the next write.
     when (writeEnable) {
-      // Writes always go to `entry.pos`.
+      // Writes always go to `writePos`.
       // On write, we need to:
-      // - Rotate writeData to align it (by entry.pos[3:0])
+      // - Rotate writeData to align it (by writePos[3:0])
       // - Include pending data
       // - Write out the part that falls into the current 16B chunk, plus pending data
       // - If data falls outside the current 16B chunk, remember it
       // - Build a memory write by combining low part of writeData and high part of writePending
       // - Update writePending with the high part of writeData
       val writeMask = ~(B"16'xffff" |<< writeLen) // Mask with writeLen LSBs set
-      val byteOffset = entry.pos(3 downto 0)
+      val byteOffset = writePos(3 downto 0)
       val writeRotatedData = writeData.rotateLeft(byteOffset << 3)
       val writeRotatedMask = writeMask.rotateLeft(byteOffset)
       // In the example above (byteOffset = 10), we now have
@@ -167,99 +320,59 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
       val writeCombinedMask = writePendingMask | writeNowMask
 
       // Perform write
-      val dwPos = entry.pos(entry.pos.high downto 4).resize(reassembly.addressWidth - entry.slot.getWidth)
-      reassembly.write((entry.slot ## dwPos).asUInt, writeCombinedData, ConditionalContext.isTrue(), writeCombinedMask)
+      val dwPos = writePos(writePos.high downto 4).resize(reassembly.addressWidth - writeSlot.getWidth)
+      reassembly.write((writeSlot ## dwPos).asUInt, writeCombinedData, ConditionalContext.isTrue(), writeCombinedMask)
 
       // Advance position
-      entry.pos := entry.pos + writeLen
+      nextWritePos := writePos + writeLen
 
       // Remember pending data
       writePendingData := writeNextData
       writePendingMask := writeNextMask
     }
+    writePosReg := nextWritePos
 
-    // Entry point state: Wait for an iovec in the queue.
-    val idle = new State with EntryPoint {
+    val desc = PcieRCDescriptor()
+    desc.assignFromBits(io.rsp.payload.fragment.data(95 downto 0))
+
+    val readTagReg = Reg(UInt(s.concurrentReadBits))
+    val readTag = CombInit(readTagReg)
+    val nextInfo = InflightReadInfo(tagType, s)
+    val writeInfo = Bool()
+    val info = inflightEntries.readWriteSync(readTag, nextInfo, True, writeInfo)
+    nextInfo := info
+    writeInfo := False
+
+    // Entry point state: Fill up availableReadTagQueue
+    val entry = new State with EntryPoint {
+      val tag = Reg(UInt(s.concurrentReadBits)) init 0
       whenIsActive {
-        requests.io.pop.ready := True
-        when (requests.io.pop.fire) {
-          entry := requests.io.pop.payload
-          goto(sendRequest)
+        availableReadTagQueue.io.push.payload := tag
+        availableReadTagQueue.io.push.valid := True
+        when (tag === s.numConcurrentReads-1) {
+          goto(idle)
+        } otherwise {
+          tag := tag + 1
         }
       }
     }
-    // Send a DMA read request to read the data.
-    // Each iovec might require multiple requests, so we might come back here a few times before returning to idle.
-    val sendRequest = new State {
+
+    // Entry point state: Wait for an iovec in the queue.
+    val idle = new State {
       whenIsActive {
-        // A single read request may not extend past the end of the page, and may not exceed 512B (MRRS).
-        // Additionally, of course we don't want to read past the end of the iovec.
-        val addrInPage = entry.addr(11 downto 0)
-        val pageMaxLen = U"13'x1000" - addrInPage
-        // TODO: Pass in value of MRRS instead of hardcoding
-        val mrrs = U(512)
-        val readLength = pageMaxLen.min(mrrs).min(entry.length).resize(13 bits)
-        when (readLength === U(0)) {
-          io.err := U(2)
-        }
-
-        val desc = PcieRQDescriptor()
-        desc.addressType := B"2'b00"
-        desc.addressDW := entry.addr(63 downto 2)
-        // We may have a partial DW at the start and/or at the end due to alignment.
-        // Therefore, to compute the total number, we
-        // a) pretend that the padding bytes at the start are part of the request
-        // b) round up to a full DW at the end
-        // c) divide by 4
-        val prefixLen = entry.addr(1 downto 0)
-        val busLen = prefixLen + readLength
-        desc.dwordCount := (busLen + U(3))(12 downto 2)
-        desc.reqType := B"4'b0000"
-        desc.poisoned := False
-        desc.requesterFunc := entry.func
-        desc.requesterBus := U(0)
-        desc.requesterIdEnable := False
-        desc.tag := U(2)
-        desc.completerFunc := U(0)
-        desc.completerBus := U(0)
-        desc.tc := B(0)
-        desc.attrs.noSnoop := False
-        // TODO: Should probably be enabled for all our TLPs (not just here)
-        desc.attrs.idBasedOrdering := False
-        // Buffer must be valid from when it was made available to when we mark it used,
-        // so no need to enforce ordering here - we know we won't mark it used until this is done.
-        desc.attrs.relaxedOrdering := True
-        desc.forceECRC := False
-
-        io.req.valid := True
-        io.req.payload.last := True
-        io.req.payload.fragment.data := desc.asBits
-        io.req.payload.fragment.keep_dw := B"4'b1111"
-        // Build first and last DW byte masks.
-        io.req.payload.fragment.user.first_be := readLength.mux(
-            0 -> B"4'b0000",
-            1 -> B"4'b0001",
-            2 -> B"4'b0011",
-            3 -> B"4'b0111",
-            default -> B"4'b1111"
-          ) |<< prefixLen
-        when (busLen > U(4)) {
-          io.req.payload.fragment.user.last_be := busLen(1 downto 0).mux(
-              0 -> B"4'b1111", // Read end is aligned
-              1 -> B"4'b0001",
-              2 -> B"4'b0011",
-              3 -> B"4'b0111",
-            )
-        } otherwise {
-          // Single-DW read
-          io.req.payload.fragment.user.last_be := B"4'b0000"
-        }
-
-        when (io.req.fire) {
+        when (io.rsp.valid) {
+          // TODO: Assert tag(4)
+          readTagReg := desc.tag(3 downto 0).resized
+          readTag := desc.tag(3 downto 0).resized
+          doLoadInfo := True
           goto(recvCompletion)
         }
       }
     }
+    // Whether we want to load the write pos/slot from the info memory.
+    // May be false if we just received another completion for this read,
+    // since then the write won't have propagated yet.
+    val doLoadInfo = Reg(Bool) init False
     val lastCompletion = Reg(Bool)  // Whether this completion is the last one for the current request.
     // Receive the first fragment (header + one DW) of a DMA read completion.
     // Each request might generate multiple completions, so we might come back here a few times before returning to sendRequest.
@@ -279,6 +392,12 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
           val mask = io.rsp.payload.fragment.user.byte_en(15 downto 12)
           val dataLen = CountOne(mask)
 
+          when (doLoadInfo) {
+            writePos := info.pos
+            writeSlot := info.slot
+            writeSlotReg := info.slot
+          }
+
           // Write the first DW to our buffer.
           // This might contain padding bytes if the read was non-aligned, so account for those.
           val prefixLen = CountTrailingZeroes(mask)
@@ -286,25 +405,12 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
           writeData(31 downto 0) := io.rsp.payload.fragment.data(127 downto 96) |>> (prefixLen << 3)
           writeEnable := True
 
-          // Advance
-          entry.addr := entry.addr + dataLen
-          entry.length := entry.length - dataLen
-
-          when (!io.rsp.payload.last) {
+          when (io.rsp.payload.last) {
+            // There's no more fragments, the one DW is all data we get for this completion.
+            goto(done)
+          } otherwise {
             // More data is coming, receive it.
             goto(recvData)
-          } elsewhen (desc.requestCompleted) {
-            // This was the last completion.
-            when (entry.length === dataLen) {
-              // We have all data.
-              goto(done)
-            } otherwise {
-              // We need another read request.
-              goto(sendRequest)
-            }
-          } otherwise {
-            // Stay in this state and receive completion.
-            // Can happen if the iovec starts one DW before an RCB.
           }
         }
       }
@@ -325,24 +431,11 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
           writeData := io.rsp.payload.fragment.data
           writeEnable := True
 
-          // Advance
-          entry.addr := entry.addr + dataLen
-          entry.length := entry.length - dataLen
-
-          when (!io.rsp.payload.last) {
-            // More data is coming, receive it by staying in this state.
-          } elsewhen (lastCompletion) {
+          when (io.rsp.payload.last) {
             // This was the last completion.
-            when (entry.length === dataLen) {
-              // We have all data.
-              goto(done)
-            } otherwise {
-              // We need another read request.
-              goto(sendRequest)
-            }
+            goto(done)
           } otherwise {
-            // Receive next completion.
-            goto(recvCompletion)
+            // More data is coming, receive it by staying in this state.
           }
         }
       }
@@ -352,16 +445,36 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
         // Flush pending write
         writeEnable := (writePendingMask =/= B(0))
 
-        // Signal request completion
-        io.fetch_rsp.payload.tag := entry.tag
-        io.fetch_rsp.payload.pos := entry.pos
-        io.fetch_rsp.valid := True
+        // Update info
+        nextInfo.pos := nextWritePos
+        writeInfo := True
 
-        // Slight optimization: Already attempt to pop the next iovec from the queue without going through idle.
-        requests.io.pop.ready := True
-        when (requests.io.pop.fire) {
-          entry := requests.io.pop.payload
-          goto(sendRequest)
+        when (lastCompletion) {
+          // Put tag back into the available queue.
+          availableReadTagQueue.io.push.payload := readTagReg
+          availableReadTagQueue.io.push.valid := True
+          // TODO: Assert availableTagQueue.io.push.ready
+
+          // Check if all reads for one request were served
+          val nextInflightReq = inflightRequestDoneReads(info.requestTag) + 1
+          inflightRequestDoneReads(info.requestTag) := nextInflightReq
+          when (inflightRequestTotalReads(info.requestTag) === nextInflightReq) {
+            // Signal request completion
+            io.fetch_rsp.payload := info.tag
+            io.fetch_rsp.valid := True
+            // Free request tag
+            inflightRequestTags(info.requestTag) := False
+          }
+        }
+
+        // Slight optimization: Already attempt to read the next completion,
+        // if it belongs to the same request. Otherwise we need a cycle
+        // for the memory.
+        val nextTag = desc.tag(6 downto 0).resized
+        when (io.rsp.valid && nextTag === readTagReg) {
+          // TODO: Assert tag(7)
+          doLoadInfo := False
+          goto(recvCompletion)
         } otherwise {
           goto(idle)
         }

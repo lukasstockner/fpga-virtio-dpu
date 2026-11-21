@@ -46,13 +46,13 @@ case class DemultiplexTLP() extends Component {
   }
   io.joined.ready := tag.mux(
     U(1) -> (io.a.ready),
-    U(2) -> (io.b.ready),
+    //U(2) -> (io.b.ready),
     U(3) -> (io.c.ready),
     U(4) -> (io.d.ready),
-    default -> False,
+    default -> io.b.ready,
   )
   io.a.valid := io.joined.valid & (tag === U(1))
-  io.b.valid := io.joined.valid & (tag === U(2))
+  io.b.valid := io.joined.valid & (tag(4))
   io.c.valid := io.joined.valid & (tag === U(3))
   // Tag 4 is used by MSI-X
   io.d.valid := io.joined.valid & (tag === U(5))

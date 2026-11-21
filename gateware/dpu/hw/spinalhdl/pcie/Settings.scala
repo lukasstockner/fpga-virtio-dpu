@@ -10,6 +10,8 @@ case class Settings(
     queueSize: Int,
     msiXVectors: Int, // per-function
     readBufferCount: Int,
+    numConcurrentReads: Int,
+    numConcurrentReadRequests: Int,
     opromPath: String,
     // TODO
     // messageSlotCount: Int,
@@ -30,4 +32,6 @@ case class Settings(
     val descriptorBits = BigInt(descriptorsPerMessage-1).bitCount bits
     val msiXVectorBits = BigInt(msiXVectors-1).bitCount bits
     val readSlotBits = BigInt(readBufferCount-1).bitCount bits
+    val concurrentReadBits = BigInt(numConcurrentReads-1).bitCount bits
+    val concurrentReadRequestBits = BigInt(numConcurrentReadRequests-1).bitCount bits
 }
