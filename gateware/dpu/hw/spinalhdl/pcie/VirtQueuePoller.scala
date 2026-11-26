@@ -261,8 +261,7 @@ case class VirtioQueuePoller(s: Settings) extends Component {
   poll_arbiter.io.output.setBlocked()
 
   val fsm = new StateMachine {
-    // Content of the descriptor being read.
-    val descriptor = Reg(PackedDescriptor())
+    val descriptorStart = Reg(Bits(32 bits))
 
     // Whether we're in the middle of a descriptor chain representing one message (= the previous descriptor had the NEXT flag)
     val inChain = Reg(Bool) init False
@@ -281,6 +280,7 @@ case class VirtioQueuePoller(s: Settings) extends Component {
           queuePtrWrite.payload.data := U(0)
           goto(resetQueueSlot)
         } elsewhen (poll_arbiter.io.output.valid && io.queue_info_req.ready) {
+          // TODO: Skip queue info poll if we still have its info stored.
           val index = poll_arbiter.io.chosen
           when (inChain) {
             // Don't change queue in the middle of a chain.
@@ -395,10 +395,13 @@ case class VirtioQueuePoller(s: Settings) extends Component {
     io.rsp.setBlocked()
     // Receive the DMA read completion's first fragment (header + one DW)
     val recvCompletion: State = new State {
+      onExit {
+        // Consume fragment on exit
+        io.rsp.ready := True
+      }
       // Receive completion TLP descriptor and first DW
       whenIsActive {
-        io.rsp.ready := True
-        when (io.rsp.fire) {
+        when (io.rsp.valid) {
           val desc = PcieRCDescriptor()
           desc.assignFromBits(io.rsp.payload.fragment.data(95 downto 0))
 
@@ -434,16 +437,49 @@ case class VirtioQueuePoller(s: Settings) extends Component {
           // We always request 4 DWs (one descriptor), and they're 16B-aligned,
           // so the host must respond in a single completion.
           // Therefore, we will have one DW of data here, and one in the next beat.
-          descriptor.assignFromBits(io.rsp.payload.fragment.data(127 downto 96), 31, 0)
+          descriptorStart := io.rsp.payload.fragment.data(127 downto 96)
           goto(recvData)
         }
       }
     }
     // Receive the DMA read completion's second fragment (three DWs)
     val recvData = new State {
-      whenIsActive {
+      val consumedDesc = Bool()
+      consumedDesc := False
+      val descriptor = PackedDescriptor()
+      descriptor.assignDontCare()
+
+      onExit {
+        // Consume fragment on exit
         io.rsp.ready := True
-        when (io.rsp.fire) {
+
+        // Advance to next descriptor, if we successfully consumed this one (instead of e.g. failing to allocate a read buffer)
+        when (consumedDesc) {
+          val nextQueuePtr = queuePtr + 1
+          val wrapQueuePtr = Mux(nextQueuePtr === queueSize, U(0), nextQueuePtr)
+          queuePtrWrite.valid := True
+          queuePtrWrite.payload.address := pollQueue
+          queuePtrWrite.payload.data := Mux(nextQueuePtr === queueSize, U(0), nextQueuePtr)
+          when (nextQueuePtr === queueSize) {
+            wrapCounter(pollQueue) := ~wrapCounter(pollQueue)
+          }
+          newMessage.numDesc := message.numDesc + 1
+          when (!descriptor.flag_next) {
+            // No next descriptor -> we're done here.
+            // Mark the slot as ready.
+            newMessage.ready := True
+
+            slots(pollQueue)(messageSlot) := newMessage
+            slotQueuePush(pollQueue).payload := messageSlot
+            slotQueuePush(pollQueue).valid := True
+            // TODO: Assert push-queue ready
+          }
+
+          inChain := descriptor.flag_next
+        }
+      }
+      whenIsActive {
+        when (io.rsp.valid) {
           // Sanity checks
           when (io.rsp.payload.fragment.keep_dw =/= B"4'b0111") {
             io.err := U(11)
@@ -452,135 +488,100 @@ case class VirtioQueuePoller(s: Settings) extends Component {
             io.err := U(12)
           }
 
+          descriptor.assignFromBits(descriptorStart, 31, 0)
           descriptor.assignFromBits(io.rsp.payload.fragment.data(95 downto 0), 127, 32)
 
-          // To get here, we must have had one DW in the initial beat,
-          // and we only read 4 total, so if we get 3 in the second beat, we're done.
-          goto(handle)
-        }
-      }
-    }
-    // Process the descriptor we just read.
-    val handle = new State {
-      whenIsActive {
-        val consumedDesc = Bool()
-        consumedDesc := False
-
-        when (descriptor.flag_avail =/= wrapCounter(pollQueue) || descriptor.flag_used === wrapCounter(pollQueue)) {
-          // Descriptor is not available.
-          // Should not happen in the middle of a chain.
-          when (inChain) {
-            io.err := U(13)
-            inChain := False
-          }
-          needsPoll(pollQueue) := False
-          goto(poll)
-        } otherwise {
-          // Descriptor is available.
-
-          // Last descriptor wins.
-          newMessage.id := descriptor.id
-
-          when (descriptor.flag_write) {
-            // Descriptor holds writable iovec, so push it into a write slot.
-            val iovecPos = message.numWriteIovecs
-            // Discard iovecs beyond the supported amount.
-            when (iovecPos < s.descriptorsPerMessage) {
-              newMessage.numWriteIovecs := iovecPos + 1
-              newMessage.writeLen := message.writeLen + descriptor.length.resized
-
-              io.write_iovecs.payload.addr := descriptor.addr
-              io.write_iovecs.payload.length := descriptor.length
-              io.write_iovecs.payload.queue := pollQueue
-              io.write_iovecs.payload.slot := messageSlot
-              io.write_iovecs.payload.index := iovecPos.resized
-              io.write_iovecs.valid := True
+          when (descriptor.flag_avail =/= wrapCounter(pollQueue) || descriptor.flag_used === wrapCounter(pollQueue)) {
+            // Descriptor is not available.
+            // Should not happen in the middle of a chain.
+            when (inChain) {
+              io.err := U(13)
+              inChain := False
             }
-
-            consumedDesc := True
+            needsPoll(pollQueue) := False
             goto(poll)
           } otherwise {
-            // Descriptor holds readable iovec, so make sure we have a buffer for it and push to the read queue.
-            io.fetch_req.payload.addr := descriptor.addr
-            io.fetch_req.payload.length := descriptor.length
-            io.fetch_req.payload.tag.queue := pollQueue
-            io.fetch_req.payload.tag.slot := messageSlot
-            io.fetch_req.payload.func := queueFunc
-            when (message.hasReadSlot) {
-              // We already have a read slot, so fill it.
-              io.fetch_req.payload.slot := message.readSlot
-              io.fetch_req.payload.pos := message.readLen
+            // Descriptor is available.
 
-              // Push into queue
-              io.fetch_req.valid := True
-              when (io.fetch_req.fire) {
-                // Advance read buffer position
-                newMessage.readLen := message.readLen + descriptor.length.resized
-                incOutstandingReads := True
-                when (newMessage.readLen < message.readLen) {
-                  // Overflow
-                  io.err := U(16)
-                }
+            // Last descriptor wins.
+            newMessage.id := descriptor.id
 
-                consumedDesc := True
-                goto(poll)
+            when (descriptor.flag_write) {
+              // Descriptor holds writable iovec, so push it into a write slot.
+              val iovecPos = message.numWriteIovecs
+              // Discard iovecs beyond the supported amount.
+              when (iovecPos < s.descriptorsPerMessage) {
+                newMessage.numWriteIovecs := iovecPos + 1
+                newMessage.writeLen := message.writeLen + descriptor.length.resized
+
+                io.write_iovecs.payload.addr := descriptor.addr
+                io.write_iovecs.payload.length := descriptor.length
+                io.write_iovecs.payload.queue := pollQueue
+                io.write_iovecs.payload.slot := messageSlot
+                io.write_iovecs.payload.index := iovecPos.resized
+                io.write_iovecs.valid := True
               }
-            } elsewhen (io.next_read_slot.valid) {
-              // We don't have a read slot yet, but there is a free one, so allocate it.
-              io.next_read_slot.ready := True
 
-              // Pushing into the read queue might take a bit, but io.next_read_slot only fires one cycle.
-              // Therefore, remember the slot, so we go down the haveReadSlot path next cycle.
-              newMessage.hasReadSlot := True
-              newMessage.readSlot := io.next_read_slot.payload
-              // Clearing here means we won't get blocked for the next read descriptor of this message,
-              // since technically the slot is no longer free now so doPoll would mask out the queue otherwise
-              blockedByReassembly(pollQueue) := False
-
-              // Try to push into the queue in the first cycle.
-              io.fetch_req.valid := True
-              io.fetch_req.payload.slot := io.next_read_slot.payload
-              io.fetch_req.payload.pos := U(0)
-              when (io.fetch_req.fire) {
-                newMessage.readLen := descriptor.length.resized
-                incOutstandingReads := True
-
-                consumedDesc := True
-                goto(poll)
-              }
-            } otherwise {
-              // We don't have a read slot yet, and there is no free one, so re-queue with needsReassembly set.
-              blockedByReassembly(pollQueue) := True
-              when (message.numWriteIovecs =/= U(0)) {
-                io.err := U(18)
-              }
+              consumedDesc := True
               goto(poll)
-            }
-          }
+            } otherwise {
+              // Descriptor holds readable iovec, so make sure we have a buffer for it and push to the read queue.
+              io.fetch_req.payload.addr := descriptor.addr
+              io.fetch_req.payload.length := descriptor.length
+              io.fetch_req.payload.tag.queue := pollQueue
+              io.fetch_req.payload.tag.slot := messageSlot
+              io.fetch_req.payload.func := queueFunc
+              when (message.hasReadSlot) {
+                // We already have a read slot, so fill it.
+                io.fetch_req.payload.slot := message.readSlot
+                io.fetch_req.payload.pos := message.readLen
 
-          // Advance to next descriptor, if we successfully consumed this one (instead of e.g. failing to allocate a read buffer)
-          when (consumedDesc) {
-            val nextQueuePtr = queuePtr + 1
-            val wrapQueuePtr = Mux(nextQueuePtr === queueSize, U(0), nextQueuePtr)
-            queuePtrWrite.valid := True
-            queuePtrWrite.payload.address := pollQueue
-            queuePtrWrite.payload.data := Mux(nextQueuePtr === queueSize, U(0), nextQueuePtr)
-            when (nextQueuePtr === queueSize) {
-              wrapCounter(pollQueue) := ~wrapCounter(pollQueue)
-            }
-            newMessage.numDesc := message.numDesc + 1
-            when (!descriptor.flag_next) {
-              // No next descriptor -> we're done here.
-              // Mark the slot as ready.
-              newMessage.ready := True
+                // Push into queue
+                io.fetch_req.valid := True
+                when (io.fetch_req.fire) {
+                  // Advance read buffer position
+                  newMessage.readLen := message.readLen + descriptor.length.resized
+                  incOutstandingReads := True
+                  when (newMessage.readLen < message.readLen) {
+                    // Overflow
+                    io.err := U(16)
+                  }
 
-              slots(pollQueue)(messageSlot) := newMessage
-              slotQueuePush(pollQueue).payload := messageSlot
-              slotQueuePush(pollQueue).valid := True
-              // TODO: Assert push-queue ready
-            }
+                  consumedDesc := True
+                  goto(poll)
+                }
+              } elsewhen (io.next_read_slot.valid) {
+                // We don't have a read slot yet, but there is a free one, so allocate it.
+                io.next_read_slot.ready := True
 
-            inChain := descriptor.flag_next
+                // Pushing into the read queue might take a bit, but io.next_read_slot only fires one cycle.
+                // Therefore, remember the slot, so we go down the haveReadSlot path next cycle.
+                newMessage.hasReadSlot := True
+                newMessage.readSlot := io.next_read_slot.payload
+                // Clearing here means we won't get blocked for the next read descriptor of this message,
+                // since technically the slot is no longer free now so doPoll would mask out the queue otherwise
+                blockedByReassembly(pollQueue) := False
+
+                // Try to push into the queue in the first cycle.
+                io.fetch_req.valid := True
+                io.fetch_req.payload.slot := io.next_read_slot.payload
+                io.fetch_req.payload.pos := U(0)
+                when (io.fetch_req.fire) {
+                  newMessage.readLen := descriptor.length.resized
+                  incOutstandingReads := True
+
+                  consumedDesc := True
+                  goto(poll)
+                }
+              } otherwise {
+                // We don't have a read slot yet, and there is no free one, so re-queue with needsReassembly set.
+                blockedByReassembly(pollQueue) := True
+                when (message.numWriteIovecs =/= U(0)) {
+                  io.err := U(18)
+                }
+                goto(poll)
+              }
+            }
           }
         }
       }
