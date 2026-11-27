@@ -35,55 +35,69 @@ case class VirtioNetDevice(pcieS: pcie.Settings) extends Component {
   io.msg_write.setIdle()
   io.msg_read_req.setIdle()
   io.msg_read_rsp.setBlocked()
-  io.msg_complete.setIdle()
-  io.msg_info_req.setIdle()
-  io.msg_info_rsp.setBlocked()
   io.packets_tx.setIdle()
   io.packets_rx.foreach(_.setBlocked())
 
-  val arbiter = StreamArbiterFactory.roundRobin.noLock.build(Bool, 6)
-  arbiter.io.inputs.foreach(_.payload.assignDontCare())
-  for (i <- 0 to 2) {
-    arbiter.io.inputs(2*i).valid := io.msg_queues_ready(2*i) && io.packets_rx(i).valid
-    arbiter.io.inputs(2*i+1).valid := io.msg_queues_ready(2*i+1) && io.packets_tx.ready
-  }
-  arbiter.io.output.setBlocked()
+  // Multiplex message-complete requests from RX and TX sections.
+  val rxComplete = Stream (MessageCompleteReq(pcieS))
+  val txComplete = Stream (MessageCompleteReq(pcieS))
+  StreamArbiterFactory.roundRobin.transactionLock.onArgs(rxComplete, txComplete) >> io.msg_complete
+  rxComplete.setIdle()
+  txComplete.setIdle()
 
-  val fsm = new StateMachine {
+  // Multiplex message-info requests from RX and TX sections.
+  val msg_info_multiplexer = QueueQueryMultiplex(UInt(pcieS.queueBits), MessageInfo(pcieS), 2)
+  msg_info_multiplexer.io.req.toFlow >-> io.msg_info_req
+  msg_info_multiplexer.io.rsp << io.msg_info_rsp.toFlow
+  val rxReq = Stream(UInt(pcieS.queueBits))
+  val txReq = Stream(UInt(pcieS.queueBits))
+  val rxRsp = Flow(MessageInfo(pcieS))
+  val txRsp = Flow(MessageInfo(pcieS))
+  msg_info_multiplexer.connect(List((rxReq, rxRsp), (txReq, txRsp)))
+  rxReq.setIdle()
+  txReq.setIdle()
+
+  val rx = new StateMachine {
+    val arbiter = StreamArbiterFactory.roundRobin.noLock.build(Bool, 3)
+    arbiter.io.inputs.foreach(_.payload.assignDontCare())
+    for (i <- 0 to 2) {
+      arbiter.io.inputs(i).valid := io.msg_queues_ready(2*i) && io.packets_rx(i).valid
+    }
+    arbiter.io.output.setBlocked()
+
     val info = Reg(MessageInfo(pcieS))
     val packetLen = Reg(UInt(14 bits))
-    // Min packet size is 60B (without FCS), so including the 12B header, we need at least five 32B fragments.
-    // For the packet to be valid, it must at least have a virtio-net and an L2 header (12B and 14B), so we must
-    // have at least two real fragments, so the most padding fragments we might need are three.
-    val packetPadFragments = Reg(UInt(2 bits))
     val pickedQueue = Reg(Bool)
+    val sentReq = Reg(Bool)
     val func = Reg(UInt(pcieS.funcBits))
     val queue = Reg(UInt(pcieS.queueBits))
     val packets_rx = io.packets_rx(func.resized)
     val init: State = new State with EntryPoint {
       onEntry {
         pickedQueue := False
+        sentReq := False
       }
       whenIsActive {
+        sentReq.setWhen(rxReq.fire)
         when (!pickedQueue && arbiter.io.output.valid) {
           pickedQueue := True
           arbiter.io.output.ready := True
-          func := (arbiter.io.chosen(2 downto 1)).resized
-          queue := arbiter.io.chosen.resized
-          io.msg_info_req.push(arbiter.io.chosen.resized)
-          io.msg_info_rsp.ready := True
+          func := arbiter.io.chosen.resized
+          queue := (arbiter.io.chosen ## U"1'b0").asUInt.resized
+          rxReq.payload := (arbiter.io.chosen ## U"1'b0").asUInt.resized
+          rxReq.valid := True
+        } elsewhen (pickedQueue && !sentReq) {
+          // Keep asserting payload/valid until it goes through
+          rxReq.payload := queue
+          rxReq.valid := True
         }
-        when(io.msg_info_rsp.fire) {
-          info := io.msg_info_rsp.payload
-          when(Mux(pickedQueue, queue, arbiter.io.chosen)(0)) {
-            goto(txReq)
-          } otherwise {
-            goto(rxHeader)
-          }
+        when(sentReq && rxRsp.fire) {
+          info := rxRsp.payload
+          goto(header)
         }
       }
     }
-    val rxHeader = new State {
+    val header = new State {
       whenIsActive {
         // io.packets_rx.valid was checked before, sender can't take it back
         packetLen := packets_rx.payload.fragment.length
@@ -96,11 +110,11 @@ case class VirtioNetDevice(pcieS: pcie.Settings) extends Component {
         io.msg_write.payload.last := True
         io.msg_write.valid := True
         when (io.msg_write.lastFire) {
-          goto(rxDataL)
+          goto(dataL)
         }
       }
     }
-    val rxDataL: State = new State {
+    val dataL: State = new State {
       whenIsActive {
         // TODO: io.packets_rx.valid must remain asserted, check that it is
         io.msg_write.payload.fragment.queue := queue
@@ -116,18 +130,18 @@ case class VirtioNetDevice(pcieS: pcie.Settings) extends Component {
           io.msg_write.payload.last := True
           packets_rx.ready := io.msg_write.ready
           when (io.msg_write.fire) {
-            goto(rxComplete)
+            goto(complete)
           }
         } otherwise {
           io.msg_write.payload.last := False
           packets_rx.ready := False
           when (io.msg_write.fire) {
-            goto(rxDataH)
+            goto(dataH)
           }
         }
       }
     }
-    val rxDataH = new State {
+    val dataH = new State {
       whenIsActive {
         // TODO: io.packets_rx.valid must remain asserted, check that it is
         io.msg_write.payload.fragment.queue := queue
@@ -142,14 +156,68 @@ case class VirtioNetDevice(pcieS: pcie.Settings) extends Component {
 
         when (io.msg_write.fire) {
           when (packets_rx.payload.last) {
-            goto(rxComplete)
+            goto(complete)
           } otherwise {
-            goto(rxDataL)
+            goto(dataL)
           }
         }
       }
     }
-    val txReq = new State {
+    val complete = new State {
+      whenIsActive {
+        rxComplete.payload := info.toCompletion(queue, (packetLen + U(12)).resized)
+        rxComplete.valid := True
+        when (rxComplete.fire) {
+          goto (init)
+        }
+      }
+    }
+  }
+
+  val tx = new StateMachine {
+    val arbiter = StreamArbiterFactory.roundRobin.noLock.build(Bool, 3)
+    arbiter.io.inputs.foreach(_.payload.assignDontCare())
+    for (i <- 0 to 2) {
+      arbiter.io.inputs(i).valid := io.msg_queues_ready(2*i+1) && io.packets_tx.ready
+    }
+    arbiter.io.output.setBlocked()
+
+    val info = Reg(MessageInfo(pcieS))
+    val packetLen = Reg(UInt(14 bits))
+    // Min packet size is 60B (without FCS), so including the 12B header, we need at least five 32B fragments.
+    // For the packet to be valid, it must at least have a virtio-net and an L2 header (12B and 14B), so we must
+    // have at least two real fragments, so the most padding fragments we might need are three.
+    val packetPadFragments = Reg(UInt(2 bits))
+    val pickedQueue = Reg(Bool)
+    val sentReq = Reg(Bool)
+    val func = Reg(UInt(pcieS.funcBits))
+    val queue = Reg(UInt(pcieS.queueBits))
+    val init: State = new State with EntryPoint {
+      onEntry {
+        pickedQueue := False
+        sentReq := False
+      }
+      whenIsActive {
+        sentReq.setWhen(txReq.fire)
+        when (!pickedQueue && arbiter.io.output.valid) {
+          pickedQueue := True
+          arbiter.io.output.ready := True
+          func := arbiter.io.chosen.resized
+          queue := (arbiter.io.chosen ## U"1'b1").asUInt.resized
+          txReq.payload := (arbiter.io.chosen ## U"1'b1").asUInt.resized
+          txReq.valid := True
+        } elsewhen (pickedQueue && !sentReq) {
+          // Keep asserting payload/valid until it goes through
+          txReq.payload := queue
+          txReq.valid := True
+        }
+        when(sentReq && txRsp.fire) {
+          info := txRsp.payload
+          goto(read)
+        }
+      }
+    }
+    val read = new State {
       whenIsActive {
         io.msg_read_req.payload.slot := info.readSlot
         io.msg_read_req.payload.pos := U(0)
@@ -157,18 +225,18 @@ case class VirtioNetDevice(pcieS: pcie.Settings) extends Component {
         io.msg_read_req.payload.end := (info.readLen - U(1))(pcieS.readBufferBits.value-1 downto 4)
         io.msg_read_req.valid := True
         when (io.msg_read_req.fire) {
-          goto(txData)
+          goto(forward)
         }
         // Packet must be at least 64B (incl. FCS), so pad if needed
         packetLen := (info.readLen - U(12)).max(U(60)).resized
         when (info.readLen > U(12 + 14 + 9216)) {
           // Too long (max is 12B virtio header + 14 Eth header + 9216 MTU), drop
           io.msg_read_req.valid := False
-          goto(txComplete)
+          goto(complete)
         } elsewhen (info.readLen < U(26)) {
           // Too short, drop
           io.msg_read_req.valid := False
-          goto(txComplete)
+          goto(complete)
         } elsewhen (info.readLen <= U(32)) {
           packetPadFragments := U(3)
         } elsewhen (info.readLen <= U(48)) {
@@ -180,7 +248,7 @@ case class VirtioNetDevice(pcieS: pcie.Settings) extends Component {
         }
       }
     }
-    val txData = new State {
+    val forward = new State {
       whenIsActive {
         // TODO: io.packets_tx.valid must remain asserted, check that it is
         io.packets_tx.payload.fragment.length := packetLen
@@ -197,40 +265,31 @@ case class VirtioNetDevice(pcieS: pcie.Settings) extends Component {
         io.msg_read_rsp.ready := io.packets_tx.ready
         when (io.msg_read_rsp.lastFire) {
           when (packetPadFragments === U(0)) {
-            goto(txComplete)
+            goto(complete)
           } otherwise {
-            goto(txPad)
+            goto(pad)
           }
         }
       }
     }
-    val txPad = new State {
+    val pad = new State {
       whenIsActive {
         io.packets_tx.payload.fragment.length := packetLen
         io.packets_tx.payload.fragment.data := B(0)
         io.packets_tx.payload.last := packetPadFragments === U(1)
         io.packets_tx.valid := True
         when (io.packets_tx.lastFire) {
-          goto(txComplete)
+          goto(complete)
         } elsewhen (io.packets_tx.fire) {
           packetPadFragments := packetPadFragments - 1
         }
       }
     }
-    val rxComplete = new State {
+    val complete = new State {
       whenIsActive {
-        io.msg_complete.payload := info.toCompletion(queue, (packetLen + U(12)).resized)
-        io.msg_complete.valid := True
-        when (io.msg_complete.fire) {
-          goto (init)
-        }
-      }
-    }
-    val txComplete = new State {
-      whenIsActive {
-        io.msg_complete.payload := info.toCompletion(queue, U(0))
-        io.msg_complete.valid := True
-        when (io.msg_complete.fire) {
+        txComplete.payload := info.toCompletion(queue, U(0))
+        txComplete.valid := True
+        when (txComplete.fire) {
           goto (init)
         }
       }
