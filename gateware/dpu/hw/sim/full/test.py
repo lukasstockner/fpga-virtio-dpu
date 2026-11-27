@@ -24,6 +24,8 @@ from cocotbext.pcie.xilinx.us import UltraScalePlusPcieDevice, UltraScalePlusPci
 log = logging.getLogger("test")
 logging.getLogger("cocotb.ip").setLevel(logging.WARN)
 logging.getLogger("cocotb.pcie.RootComplex").setLevel(logging.WARN)
+logging.getLogger("cocotb.pcie.RootPort").setLevel(logging.WARN)
+logging.getLogger("cocotb.pcie.UltraScalePlusPcieFunction").setLevel(logging.WARN)
 
 def prbs31(seed):
     code = seed
@@ -42,7 +44,7 @@ class VendorCap(PciCap):
         self.cap_id = PciCapId.VNDR
         self.length = 1
 
-async def get_cap(dev: PciDevice, cfg_type):
+async def get_cap(dev: PciDevice, cfg_type, log: logging.Logger):
     ptr = await dev.config_read_byte(0x34)
     ptr = ptr & 0xfc
 
@@ -62,7 +64,7 @@ async def get_cap(dev: PciDevice, cfg_type):
         ptr = next_ptr
 
 class MappedRegion:
-    async def map(self, dev: PciDevice, ptr):
+    async def map(self, dev: PciDevice, ptr, log: logging.Logger):
         bar = await dev.config_read_byte(ptr + 4)
         self.offset = await dev.config_read_dword(ptr + 8)
         self.length = await dev.config_read_dword(ptr + 12)
@@ -375,16 +377,17 @@ async def setupPCIe(dut):
 
     return (devs, rc.mem_pool, [dev.msi_vectors for dev in devs])
 
-async def setupVirtio(dev, mem_pool):
-    common_ptr = await get_cap(dev, 1)
-    isr_ptr = await get_cap(dev, 3)
-    notify_ptr = await get_cap(dev, 2)
-    device_ptr = await get_cap(dev, 4)
+async def setupVirtio(dev, mem_pool, log: logging.Logger):
+    log.setLevel(logging.INFO)
+    common_ptr = await get_cap(dev, 1, log)
+    isr_ptr = await get_cap(dev, 3, log)
+    notify_ptr = await get_cap(dev, 2, log)
+    device_ptr = await get_cap(dev, 4, log)
 
-    common = await MappedRegion().map(dev, common_ptr)
-    isr = await MappedRegion().map(dev, isr_ptr)
-    notify = await MappedRegion().map(dev, notify_ptr)
-    device = await MappedRegion().map(dev, device_ptr)
+    common = await MappedRegion().map(dev, common_ptr, log)
+    isr = await MappedRegion().map(dev, isr_ptr, log)
+    notify = await MappedRegion().map(dev, notify_ptr, log)
+    device = await MappedRegion().map(dev, device_ptr, log)
 
     # RESET -> ACKNOWLEDGE -> DRIVER
     await common.write(20, b'\x00')
@@ -860,7 +863,7 @@ async def test(dut):
 
     queues = []
     for i in range(3):
-        (desc, queue_sizes, notify) = await setupVirtio(devs[i], pool)
+        (desc, queue_sizes, notify) = await setupVirtio(devs[i], pool, logging.getLogger(f"virtio{i}"))
 
         notify_lock = Lock()
         loggers = [logging.getLogger(f"rx{i}"), logging.getLogger(f"tx{i}")]
