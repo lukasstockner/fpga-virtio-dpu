@@ -1,0 +1,6 @@
+litex @ git+https://github.com/enjoy-digital/litex@2026.08
+litespi @ git+https://github.com/litex-hub/litespi@2026.08
+liteeth @ git+https://github.com/enjoy-digital/liteeth@2026.08
+pythondata-cpu-vexiiriscv @ git+https://github.com/litex-hub/pythondata-cpu-vexiiriscv@2026.08
+pythondata-software-picolibc @ git+https://github.com/litex-hub/pythondata-software-picolibc@2026.08
+pythondata-software-compiler_rt @ git+https://github.com/litex-hub/pythondata-software-compiler_rt@2026.08
