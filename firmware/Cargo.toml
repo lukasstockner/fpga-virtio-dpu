@@ -1,0 +1,36 @@
+[package]
+name = "dpu-fw"
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+riscv-rt = "0.18.0"
+dpu-pac = { path = "pac", features = ["rt", "critical-section"] }
+dpu-hal = { path = "hal" }
+embedded-hal = "1.0.0"
+embedded-hal-async = "1.0.0"
+embedded-io = "0.7.1"
+embedded-io-async = "0.7.0"
+riscv = "0.16.0"
+critical-section = "1.2.0"
+embassy-sync = "0.8.0"
+embassy-time = "0.5.1"
+embassy-futures = "0.1.2"
+log = "0.4.29"
+static_cell = "2.1.1"
+
+[dependencies]
+riscv = { workspace = true, features = ["critical-section-single-hart"] }
+riscv-rt.workspace = true
+dpu-pac.workspace = true
+dpu-hal.workspace = true
+embedded-hal.workspace = true
+embedded-hal-async.workspace = true
+embedded-io.workspace = true
+embedded-io-async.workspace = true
+log.workspace = true
+critical-section.workspace = true
+embassy-executor = { version = "0.10.0", features = ["platform-riscv32", "log", "executor-thread"] }
+embassy-futures.workspace = true
+embassy-time.workspace = true
+static_cell.workspace = true

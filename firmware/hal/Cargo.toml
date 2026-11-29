@@ -1,0 +1,31 @@
+[package]
+name = "dpu-hal"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+riscv.workspace = true
+riscv-rt.workspace = true
+riscv-peripheral = "0.5.1"
+
+dpu-pac.workspace = true
+
+critical-section.workspace = true
+
+embedded-hal.workspace = true
+embedded-hal-async.workspace = true
+embedded-io.workspace = true
+embedded-io-async.workspace = true
+
+embassy-futures.workspace = true
+embassy-sync.workspace = true
+embassy-time.workspace = true
+embassy-time-driver = { version = "0.2.2", features = ["tick-hz-300_000_000"] }
+embassy-time-queue-utils = "0.3.2"
+embassy-net-driver-channel = "0.2.0"
+
+embedded-alloc = "0.7.0"
+
+log.workspace = true
+static_cell.workspace = true
+num-traits = { version = "0.2.19", default-features = false }
