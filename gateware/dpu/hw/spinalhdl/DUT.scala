@@ -35,8 +35,17 @@ case class DUT() extends Component {
   pcie.io.commands.write_address_set <> io.commands.pcie_write_address_set
   pcie.io.control <> io.control.pcie
 
-  val rxPacketBuffer = PacketBuffer(nicPort.cdTx, pcie.cdPcie)
-  nicPort.io.packets_rx >> rxPacketBuffer.io.input
+  val rxPacketBuffer = List(PacketBuffer(nicPort.cdTx, pcie.cdPcie), PacketBuffer(nicPort.cdTx, pcie.cdPcie), PacketBuffer(nicPort.cdTx, pcie.cdPcie))
+  nicPort.cdTx {
+    rxPacketBuffer.foreach(_.io.input.payload := nicPort.io.packets_rx.payload)
+    val portByte = nicPort.io.packets_rx.payload.fragment.data(7 downto 0).asUInt
+
+    val forwardToCur = (0 to 2).map(U(_) === portByte).asBits()
+    val forwardToReg = RegNextWhen(forwardToCur, nicPort.io.packets_rx.firstFire)
+
+    val forwardTo = Mux(nicPort.io.packets_rx.first, forwardToCur, forwardToReg)
+    rxPacketBuffer.zipWithIndex.foreach{case (buf, idx) => buf.io.input.valid := nicPort.io.packets_rx.valid && forwardTo(idx)}
+  }
 
   val txPacketBuffer = TXPacketBuffer(pcie.cdPcie, nicPort.cdTx)
   nicPort.io.packets_tx << txPacketBuffer.io.output
@@ -51,9 +60,7 @@ case class DUT() extends Component {
     device.io.msg_read_req >> pcie.io.msg_read_req
     device.io.msg_read_rsp << pcie.io.msg_read_rsp
     device.io.msg_write >> pcie.io.msg_write
-    val rxPortReg = RegNextWhen(rxPacketBuffer.io.output.payload.data(1 downto 0), rxPacketBuffer.io.output.firstFire)
-    val rxPort = Mux(rxPacketBuffer.io.output.first, rxPacketBuffer.io.output.payload.data(1 downto 0), rxPortReg).asUInt
-    StreamDemux(rxPacketBuffer.io.output, rxPort, 3).zip(device.io.packets_rx).foreach{case (a, b) => a >> b}
+    device.io.packets_rx.zip(rxPacketBuffer).foreach{case (dev, buf) => dev << buf.io.output}
     device.io.packets_tx >> txPacketBuffer.io.input
   }
 }
