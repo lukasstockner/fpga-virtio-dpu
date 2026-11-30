@@ -3,17 +3,19 @@
 
 extern crate alloc;
 
+use alloc::string::String;
 use core::cell::RefCell;
 use critical_section::Mutex;
 use dpu_pac::Dpu0;
 use embassy_executor::Spawner;
 use embassy_time::Timer;
+use embedded_io_async::Read as _;
 use log::{info, warn};
 use static_cell::StaticCell;
 
 use dpu_hal::{
     Platform,
-    uart::{Uart, UartWriter},
+    uart::{Uart, UartReader, UartWriter},
 };
 
 mod nic;
@@ -24,17 +26,56 @@ static UART_WRITER: StaticCell<Mutex<RefCell<UartWriter>>> = StaticCell::new();
 
 static DPU: StaticCell<Dpu0> = StaticCell::new();
 
+#[embassy_executor::task]
+async fn cmd_task(
+    mut uart_reader: UartReader<'static>,
+    mut reset: dpu_hal::Reset,
+    dpu: &'static Dpu0,
+) {
+    let mut cmd = [0; 1024];
+    let mut cmd_len = 0;
+    loop {
+        if let Ok(n) = uart_reader.read(&mut cmd[cmd_len..]).await {
+            cmd_len += n;
+            if cmd_len == 1024 {
+                log::error!("Command buffer overflow, processing...");
+            } else if cmd[cmd_len - 1] != b'\r' && cmd[cmd_len - 1] != b'\n' {
+                continue;
+            }
+            let cmd = String::from_utf8_lossy(&cmd[0..cmd_len]);
+            cmd_len = 0;
+            match cmd.trim() {
+                "reset" => {
+                    log::warn!("Resetting SoC...");
+                    reset.reset();
+                }
+                "nicreset" => {
+                    log::warn!("Resetting NIC...");
+                    nic::reset(dpu).await;
+                    nic::acquire_40g(dpu).await;
+                    info!("40G link is up");
+                }
+                other => {
+                    log::error!("Unknown command {other}");
+                }
+            }
+        }
+    }
+}
+
 #[embassy_executor::main]
-async fn embassy_main(_spawner: Spawner) {
+async fn embassy_main(spawner: Spawner) {
     let platform = Platform::init();
 
-    let (uart_writer, _) = UART.init(platform.uart).split();
+    let (uart_writer, uart_reader) = UART.init(platform.uart).split();
     let uart_writer = UART_WRITER.init(Mutex::new(RefCell::new(uart_writer)));
     dpu_hal::log::setup_logger(uart_writer);
 
     info!("Basic setup complete!");
 
     let dpu = DPU.init(platform.dpu);
+
+    spawner.spawn(cmd_task(uart_reader, platform.reset, dpu).unwrap());
 
     nic::reset(dpu).await;
     nic::acquire_40g(dpu).await;
