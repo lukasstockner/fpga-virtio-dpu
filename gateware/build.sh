@@ -9,7 +9,7 @@ rm -rf "${BUILD}"
 
 # Build DPU
 pushd dpu/
-sbt "runMain spinalhdl.QSFPVerilog"
+sbt "runMain spinalhdl.BuildTopLevel"
 popd
 
 # Build SoC

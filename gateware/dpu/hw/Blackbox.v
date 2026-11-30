@@ -5,7 +5,7 @@
 // https://github.com/SpinalHDL/NaxRiscv/blob/main/src/main/verilog/xilinx/RamXilinx.v
 // With CDC modification
 
-module QSFP_Ram_1w_1rs #(
+module DPU_Ram_1w_1rs #(
         parameter integer wordCount = 0,
         parameter integer wordWidth = 0,
         parameter clockCrossing = 1'b0,

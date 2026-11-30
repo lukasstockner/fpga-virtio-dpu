@@ -28,7 +28,7 @@ case class Done() extends Bundle {
   val nic = NICPortDone()
 }
 
-case class QSFP() extends Component {
+case class DPU() extends Component {
   val io = new Bundle {
     val drp_bus = slave(bus.wishbone.Wishbone(30, 32))
     val lane_clk = in port Bool() // 100Mhz! Re-config GTY and PCIE IP if changed!
@@ -128,7 +128,7 @@ case class QSFP() extends Component {
   noIoPrefix()
 }
 
-object QSFPVerilog extends App {
+object BuildTopLevel extends App {
   def addTags(c: Component) = {
     c.walkComponents(cc => {
       // Remove "keep_hierarchy" attributes
@@ -156,7 +156,7 @@ object QSFPVerilog extends App {
     genLineComments = true
   ).addStandardMemBlackboxing(blackboxAllWhatsYouCan)
 
-  val report = config.generateVerilog(addTags(QSFP()))
+  val report = config.generateVerilog(addTags(DPU()))
   val extractor = new TimingExtractorXdcCustom
   TimingExtractorCustom(report, extractor)
   extractor.close()

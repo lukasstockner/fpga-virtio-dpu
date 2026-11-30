@@ -1,6 +1,10 @@
 from litex.build.generic_platform import *
 from litex.build.xilinx import XilinxUSPlatform, VivadoProgrammer
 
+from litespi.spi_nor_flash_module import SpiNorFlashModule
+from litespi.opcodes import SpiNorFlashOpCodes
+from litespi.ids import SpiNorFlashManufacturerIDs
+
 # IOs ----------------------------------------------------------------------------------------------
 _io = [
     # 50MHz clock. Is 3.3V, but boards connects it to an 1.8V bank, which should be fine.
@@ -224,3 +228,27 @@ class Platform(XilinxUSPlatform):
         # DDR4 memory Internal Vref
         self.add_platform_command("set_property INTERNAL_VREF 0.84 [get_iobanks 66]")
         self.add_platform_command("set_property INTERNAL_VREF 0.84 [get_iobanks 67]")
+
+
+class MT25QU128A(SpiNorFlashModule):
+    manufacturer_id = SpiNorFlashManufacturerIDs.ST
+    device_id = 0xbb18
+    name = "mt25qu128a"
+
+    total_size  =   16777216   # bytes
+    page_size   =        256   # bytes
+    total_pages =      65536
+
+    supported_opcodes = [
+        SpiNorFlashOpCodes.READ_1_1_1,
+        SpiNorFlashOpCodes.PP_1_1_1,
+        SpiNorFlashOpCodes.READ_1_1_1_FAST,
+        SpiNorFlashOpCodes.READ_1_1_2,
+        SpiNorFlashOpCodes.READ_1_2_2,
+        SpiNorFlashOpCodes.PP_1_1_2,
+        SpiNorFlashOpCodes.READ_1_1_4,
+        SpiNorFlashOpCodes.PP_1_1_4,
+        SpiNorFlashOpCodes.READ_1_4_4,
+        SpiNorFlashOpCodes.PP_1_4_4,
+    ]
+    dummy_bits = 8
