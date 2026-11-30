@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 
-from migen import *
-from migen.genlib.cdc import AsyncResetSynchronizer, MultiReg
+from pathlib import Path
+import math
 
-from litex.gen import *
-from litex.build import tools
+from migen.fhdl.structure import ClockDomain, ClockSignal, ResetSignal, Signal, If, Mux
+from migen.fhdl.specials import Instance
+from migen.genlib.cdc import MultiReg
+
+from litex.gen import LiteXModule
 
 from soc import tqtt_platform
 
-from litex.soc.cores.clock import *
-from litex.soc.integration.soc import *
-from litex.soc.integration.builder import *
-from litex.soc.cores.led import LedChaser
-from litex.soc.cores.gpio import GPIOIn
-from litex.soc.cores.bitbang import I2CMaster
+from litex.soc.integration.soc import SoCCore, SoCRegion
+from litex.soc.interconnect import csr, wishbone, axi
+from litex.soc.cores import led, gpio, bitbang
 
 from liteeth.phy import LiteEthPHYGMIIMII
 
@@ -21,11 +21,6 @@ from litespi.spi_nor_flash_module import SpiNorFlashModule
 from litespi.opcodes import SpiNorFlashOpCodes
 from litespi.ids import SpiNorFlashManufacturerIDs
 from litespi.phy.generic import LiteSPIXilinxUSPHY
-
-from litex.soc.interconnect import csr, wishbone, axi
-
-from pathlib import Path
-import math
 
 class QSFP(LiteXModule):
     def __init__(self, path, platform, pads_serdes, pads_clock, pads_pcie) -> None:
@@ -423,7 +418,7 @@ class BaseSoC(SoCCore):
 
         self.dma_bus.add_master(master=qsfp.dma_bus)
 
-        i2c = I2CMaster(pads_i2c)
+        i2c = bitbang.I2CMaster(pads_i2c)
         self.add_module(name=f"{name}_i2c", module=i2c)
         self.csr.add(f"{name}_i2c")
 
@@ -501,13 +496,13 @@ class BaseSoC(SoCCore):
 
         # Leds -------------------------------------------------------------------------------------
         if with_led_chaser:
-            self.leds = LedChaser(
+            self.leds = led.LedChaser(
                 pads         = platform.request_all("user_led"),
                 sys_clk_freq = sys_clk_freq)
 
         # Buttons ----------------------------------------------------------------------------------
         if with_buttons:
-            self.buttons = GPIOIn(
+            self.buttons = gpio.GPIOIn(
                 pads     = platform.request_all("user_btn"),
                 with_irq = self.irq.enabled
             )
@@ -529,6 +524,8 @@ class BaseSoC(SoCCore):
 
 def main():
     from litex.build.parser import LiteXArgumentParser
+    from litex.soc.integration.builder import Builder
+
     parser = LiteXArgumentParser(platform=tqtt_platform.Platform, description="LiteX SoC on TQTT-KU5P.")
     parser.add_target_argument("--sys-clk-freq",   default=100e6, type=float, help="System clock frequency.")
     parser.add_target_argument("--cpu-clk-freq",   default=None, type=float, help="CPU clock frequency.")
