@@ -69,7 +69,7 @@ firmware/                 # Sources for the SoC firmware
 - The FPGA design does not use tandem configuration, so it needs to be powered up before the host system
 
 # Build requirements
-- Python, with packages from gateware/soc/requirements.txt
+- Python + pip + venv
 - meson
 - sbt
 - jq
