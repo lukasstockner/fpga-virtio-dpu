@@ -1,0 +1,12 @@
+#!/bin/bash
+set -eEuxo pipefail
+
+(cd firmware; cargo build)
+
+TFTP=$(mktemp -d)
+trap 'rm -r -- "$TFTP"' EXIT
+
+# Create bin file
+riscv64-elf-objcopy firmware/target/riscv32imac-unknown-none-elf/debug/dpu-fw -O binary "${TFTP}/boot.bin"
+cd "${TFTP}"
+sudo uftpd -o ftp=0 -n .
