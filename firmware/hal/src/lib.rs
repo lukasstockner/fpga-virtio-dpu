@@ -1,7 +1,8 @@
 #![no_std]
 
-use embedded_io::Write as _;
+use dpu_pac::Dpu0;
 use embedded_alloc::LlffHeap;
+use embedded_io::Write as _;
 use riscv::interrupt::Interrupt::MachineTimer;
 
 use crate::{interrupt::Plic, uart::Uart};
@@ -25,6 +26,7 @@ impl Reset {
 
 pub struct Platform {
     pub uart: Uart,
+    pub dpu: Dpu0,
     pub reset: Reset,
 }
 
@@ -48,12 +50,15 @@ impl Platform {
         let mut uart = Uart::new(peripherals.uart);
         uart.write_all(b"Hello world!\n").unwrap();
         let reset = Reset(peripherals.ctrl);
+        let dpu = peripherals.dpu0;
 
         // Enable interrupts
         unsafe { riscv::interrupt::enable() };
-        unsafe { riscv::interrupt::enable_interrupt(MachineTimer); }
+        unsafe {
+            riscv::interrupt::enable_interrupt(MachineTimer);
+        }
         Plic::borrow_mut(|p| p.enable());
 
-        Platform { uart, reset }
+        Platform { uart, dpu, reset }
     }
 }

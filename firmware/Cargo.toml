@@ -34,3 +34,4 @@ embassy-executor = { version = "0.10.0", features = ["platform-riscv32", "log", 
 embassy-futures.workspace = true
 embassy-time.workspace = true
 static_cell.workspace = true
+bitpiece = "2.6.0"
