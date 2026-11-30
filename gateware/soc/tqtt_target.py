@@ -282,6 +282,7 @@ class QSFP(LiteXModule):
         platform.toolchain.pre_synthesis_commands.append("set_property SCOPED_TO_REF QSFP [get_files QSFP.xdc]")
 
         platform.add_source(path / "hw" / "Blackbox.v")
+        platform.toolchain.pre_synthesis_commands.append(f'add_files -fileset constrs_1 "{path / "hw" / "Blackbox.tcl"}"')
 
 class DDRMIG(LiteXModule):
     def __init__(self, platform, pads_ddr4, rst_clk: Signal, bus: axi.AXIInterface, async_ddr: bool) -> None:

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 // https://github.com/SpinalHDL/NaxRiscv/blob/main/src/main/verilog/xilinx/RamXilinx.v
+// With CDC modification
 
 module QSFP_Ram_1w_1rs #(
         parameter integer wordCount = 0,
@@ -43,11 +44,21 @@ module QSFP_Ram_1w_1rs #(
         end
     end
 
-    reg [rdDataWidth-1:0] ram_rd_data;
-    always @ (posedge rd_clk) begin
-        if(rd_en) begin
-            ram_rd_data <= ram_block[rd_addr];
+    if (clockCrossing == 0) begin
+        reg [rdDataWidth-1:0] ram_rd_data;
+        always @ (posedge rd_clk) begin
+            if(rd_en) begin
+                ram_rd_data <= ram_block[rd_addr];
+            end
         end
+        assign rd_data = ram_rd_data;
+    end else begin
+        reg [rdDataWidth-1:0] ram_cdc_rd_data;
+        always @ (posedge rd_clk) begin
+            if(rd_en) begin
+                ram_cdc_rd_data <= ram_block[rd_addr];
+            end
+        end
+        assign rd_data = ram_cdc_rd_data;
     end
-    assign rd_data = ram_rd_data;
 endmodule
