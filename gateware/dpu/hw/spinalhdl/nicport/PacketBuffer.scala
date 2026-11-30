@@ -88,6 +88,6 @@ case class PacketBuffer(inCd: ClockDomain, outCd: ClockDomain) extends Component
     readAddr := nextReadAddr
     readGray := toGray(readAddr)
 
-    output >> io.output
+    output >/> io.output
   }
 }
