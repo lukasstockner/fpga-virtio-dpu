@@ -11,7 +11,7 @@ case class DUT() extends Component {
     val slot_rst_n = in port Bool()
   }
 
-  val settings = Settings(2, 1, 16384, 8, 64, 4, 2, 16, 8, "")
+  val settings = Settings(2, 1, 16384, 8, 8, 64, 4, 2, 16, 8, "")
 
   val pcie = PcieSystem(false, false, settings)
   new ClockingArea(pcie.cdPcie) {

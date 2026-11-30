@@ -72,7 +72,7 @@ case class MessageCompleteReq(s: Settings) extends Bundle {
   // The buffer ID of the message.
   val id = UInt(16 bits)
   // Slot index for the VirtioQueuePoller and VirtioQueueWriter
-  val messageSlot = UInt(1 bits)
+  val messageSlot = UInt(s.messageSlotBits)
   // Whether this message has a read slot
   val hasReadSlot = Bool()
   // Slot index for the VirtioQueueReader

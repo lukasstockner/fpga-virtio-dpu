@@ -31,12 +31,12 @@ case class MessageSlotEntry(s: Settings) extends Bundle {
 
 case class ReadTag(s: Settings) extends Bundle {
   val queue = UInt(s.queueBits)
-  val slot = UInt(1 bits)
+  val slot = UInt(s.messageSlotBits)
 }
 
 case class MessageInfo(s: Settings) extends Bundle {
   // Slot index for the VirtioQueuePoller
-  val messageSlot = UInt(1 bits)
+  val messageSlot = UInt(s.messageSlotBits)
   // Whether the message has any read data
   val hasReadSlot = Bool()
   // Slot index for the VirtioQueueReader
@@ -67,7 +67,7 @@ case class PollSlotFreeReq(s: Settings) extends Bundle {
   // Which queue to free.
   val queue = UInt(s.queueBits)
   // Which slot to free.
-  val slot = UInt(1 bits)
+  val slot = UInt(s.messageSlotBits)
 }
 
 case class VirtioQueuePoller(s: Settings) extends Component {
@@ -138,15 +138,15 @@ case class VirtioQueuePoller(s: Settings) extends Component {
 
   // Tracks state of message slots.
   // Currently, we make space for full messages per queue.
-  val slots = Vec.fill(s.numQueues)(Vec.fill(2)(Reg(MessageSlotEntry(s)).initZero()))
+  val slots = Vec.fill(s.numQueues)(Vec.fill(s.messageSlotCount)(Reg(MessageSlotEntry(s)).initZero()))
   val slotFree = slots.map(_.map(!_.ready).orR).asBits
 
-  val slotQueues = (0 until s.numQueues).map(_ => StreamFifo(UInt(1 bits), 2)).toList
+  val slotQueues = (0 until s.numQueues).map(_ => StreamFifo(UInt(s.messageSlotBits), s.messageSlotCount)).toList
   val slotQueueFlush = Bits(s.numQueues bits)
   slotQueueFlush := B(0)
   slotQueues.zipWithIndex.foreach{case (queue, i) => queue.io.flush := slotQueueFlush(i)}
-  val slotQueuePush = Vec.fill(s.numQueues)(Stream(UInt(1 bits)))
-  val slotQueuePop = Vec.fill(s.numQueues)(Stream(UInt(1 bits)))
+  val slotQueuePush = Vec.fill(s.numQueues)(Stream(UInt(s.messageSlotBits)))
+  val slotQueuePop = Vec.fill(s.numQueues)(Stream(UInt(s.messageSlotBits)))
   slotQueuePush.zip(slotQueuePop).zip(slotQueues).foreach{ case ((push, pop), queue) => {
     queue.io.push << push
     queue.io.pop >> pop
@@ -191,7 +191,7 @@ case class VirtioQueuePoller(s: Settings) extends Component {
   val queuePtr = queuePtrs.readSync(pollQueue)
 
   // Which write iovec slot we picked.
-  val messageSlot = Reg(UInt(1 bits))
+  val messageSlot = Reg(UInt(s.messageSlotBits))
 
   // Resolve queue numbers to read slots
   val readySlot = slotQueuePop(io.info_req.payload).payload
@@ -253,7 +253,7 @@ case class VirtioQueuePoller(s: Settings) extends Component {
     slot.ready := False
   }
 
-  val queueResetSlot = Reg(UInt(1 bits))
+  val queueResetSlot = Reg(UInt(s.messageSlotBits))
 
   val poll_arbiter = StreamArbiterFactory.roundRobin.noLock.build((Bool), s.numQueues)
   poll_arbiter.io.inputs.foreach(_.payload.assignDontCare())
@@ -309,7 +309,7 @@ case class VirtioQueuePoller(s: Settings) extends Component {
         }
         when (!slot.hasReadSlot || io.read_free_cmds.fire) {
           slot.ready := False
-          when (queueResetSlot === U(1)) {
+          when (queueResetSlot === U(s.messageSlotCount-1)) {
             io.queue_reset.ready := True
             goto(poll)
           } otherwise {
@@ -335,8 +335,7 @@ case class VirtioQueuePoller(s: Settings) extends Component {
 
           when (!inChain) {
             // Allocate a write slot.
-            // We can only be here if at least one slot was free, so if 0 isn't, 1 must be.
-            messageSlot := Mux(!slots(pollQueue)(0).ready, U(0), U(1))
+            messageSlot := OHToUInt(OHMasking.first(slots(pollQueue).map(!_.ready)))
             // Initialize slot.
             newMessage.numOutstandingReadIovecs := U(0)
             newMessage.numWriteIovecs := U(0)

@@ -27,7 +27,7 @@ case class DUT() extends Component {
   nicPort.io.commands <> io.commands.nic
   nicPort.io.done <> io.done.nic
 
-  val pcieSettings = Settings(16, 8, 16384, 8, 64, 4, 8, 16, 8, "")
+  val pcieSettings = Settings(16, 8, 16384, 8, 8, 64, 4, 8, 16, 8, "")
   val pcie = new PcieSystem(false, false, pcieSettings)
   pcie.io.free_clk <> io.lane_clk
   pcie.io.slot_rst_n <> io.pcie_reset_n

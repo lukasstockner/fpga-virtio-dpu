@@ -6,6 +6,7 @@ case class Settings(
     numQueues: Int,
     numFunctions: Int,
     readBufferLength: Int,
+    messageSlotCount: Int,
     descriptorsPerMessage: Int,
     queueSize: Int,
     msiXVectors: Int, // per-function
@@ -13,13 +14,12 @@ case class Settings(
     numConcurrentReads: Int,
     numConcurrentReadRequests: Int,
     opromPath: String,
-    // TODO
-    // messageSlotCount: Int,
 ) {
     assert(numQueues <= 0x10000)
     assert(numFunctions <= 0xff)
     assert(isPow2(readBufferLength))
     assert(readBufferLength >= 16) // 128b
+    assert(isPow2(messageSlotCount))
     assert(isPow2(descriptorsPerMessage))
     assert(queueSize <= 0xffff)
     assert(msiXVectors <= 32)
@@ -29,6 +29,7 @@ case class Settings(
     val readBufferBits = BigInt(readBufferLength-1).bitCount bits
     val readBufferBlocks = readBufferLength / 16 // 128b
     val readBufferBlockBits = BigInt(readBufferBlocks-1).bitCount bits
+    val messageSlotBits = BigInt(messageSlotCount-1).bitCount bits
     val descriptorBits = BigInt(descriptorsPerMessage-1).bitCount bits
     val msiXVectorBits = BigInt(msiXVectors-1).bitCount bits
     val readSlotBits = BigInt(readBufferCount-1).bitCount bits

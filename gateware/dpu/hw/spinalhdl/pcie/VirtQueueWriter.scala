@@ -13,7 +13,7 @@ case class WriteIovecAddReq(s: Settings)
   // Which queue the iovec belongs to.
   val queue = UInt(s.queueBits)
   // Which slot the iovec belongs to.
-  val slot = UInt(1 bits)
+  val slot = UInt(s.messageSlotBits)
   // The index of the iovec in the message.
   val index = UInt(s.descriptorBits)
   // The address of the iovec.
@@ -28,7 +28,7 @@ case class MessageWriteReq(s: Settings) extends Bundle {
   // Which function the queue belongs to.
   val func = UInt(8 bits)
   // Slot to write to.
-  val slot = UInt(1 bits)
+  val slot = UInt(s.messageSlotBits)
   // Which offset to start writing at.
   val pos = UInt(32 bits)
   // How much data to write.
@@ -59,8 +59,8 @@ case class VirtioQueueWriter(s: Settings) extends Component {
   io.write.setBlocked()
 
   // Holds available write iovecs for each slot.
-  val iovec_addr_mem = Mem(UInt(64 bits), s.descriptorsPerMessage * 2 * s.numQueues)
-  val iovec_length_mem = Mem(UInt(32 bits), s.descriptorsPerMessage * 2 * s.numQueues)
+  val iovec_addr_mem = Mem(UInt(64 bits), s.descriptorsPerMessage * s.messageSlotCount * s.numQueues)
+  val iovec_length_mem = Mem(UInt(32 bits), s.descriptorsPerMessage * s.messageSlotCount * s.numQueues)
 
   val pushIndex = (io.iovecs.payload.queue ## io.iovecs.payload.slot ## io.iovecs.payload.index).asUInt
   iovec_addr_mem.write(pushIndex, io.iovecs.payload.addr, io.iovecs.valid)
@@ -70,7 +70,7 @@ case class VirtioQueueWriter(s: Settings) extends Component {
     // Which queue to write to.
     val writeQueue = Reg(UInt(s.queueBits))
     // Which slot to write to.
-    val writeSlot = Reg(UInt(1 bits))
+    val writeSlot = Reg(UInt(s.messageSlotBits))
     // Function that the queue belongs to.
     val writeFunc = Reg(UInt(8 bits))
     // Which of the iovecs of that message to write to.
