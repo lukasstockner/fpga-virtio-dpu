@@ -26,9 +26,9 @@ async fn check_status<S: RegisterSpec<Ux: Binary>>(
 }
 
 pub async fn reset(dpu: &Dpu0) {
-    dpu.command().modify(|_, w| w.reset_pma().set_bit());
+    dpu.control().modify(|_, w| w.reset_pma().set_bit());
     Timer::after_millis(10).await;
-    dpu.command().modify(|_, w| w.reset_pma().clear_bit());
+    dpu.control().modify(|_, w| w.reset_pma().clear_bit());
     Timer::after_millis(10).await;
 }
 
@@ -36,7 +36,7 @@ pub async fn reset(dpu: &Dpu0) {
 pub async fn acquire_40g(dpu: &Dpu0) {
     let pma = || dpu.status_pma().read();
     let pcs = || dpu.status_pcs().read();
-    dpu.command().modify(|_, w| w.autoneg().clear_bit());
+    dpu.control().modify(|_, w| w.autoneg().clear_bit());
     check_status("QPLL", || dpu.status_pma().read(), |s| s.qpll_lock().bit()).await;
     check_status("TX clock", pma, |s| s.tx_clock().bit()).await;
     check_status("TX", pma, |s| s.tx_running().bits() == 0xf).await;

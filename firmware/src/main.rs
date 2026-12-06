@@ -45,15 +45,21 @@ async fn cmd_task(
             let cmd = String::from_utf8_lossy(&cmd[0..cmd_len]);
             cmd_len = 0;
             match cmd.trim() {
-                "reset" => {
+                "reset soc" => {
                     log::warn!("Resetting SoC...");
                     reset.reset();
                 }
-                "nicreset" => {
+                "reset nic" => {
                     log::warn!("Resetting NIC...");
                     nic::reset(dpu).await;
                     nic::acquire_40g(dpu).await;
                     info!("40G link is up");
+                }
+                "oprom on" => {
+                    dpu.control().modify(|_, w| w.oprom().set_bit());
+                }
+                "oprom off" => {
+                    dpu.control().modify(|_, w| w.oprom().clear_bit());
                 }
                 other => {
                     log::error!("Unknown command {other}");

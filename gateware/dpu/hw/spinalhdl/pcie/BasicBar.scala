@@ -48,6 +48,8 @@ case class PcieBasicBars(s: Settings) extends Component {
     val bus = master (new Wishbone(WishboneConfig(20, 32, selWidth=4)))
 
     val err = out port Reg(UInt(8 bits)) init U(0)
+
+    val oprom_enable = in port Bool()
   }
 
   io.err := U(0)
@@ -70,7 +72,7 @@ case class PcieBasicBars(s: Settings) extends Component {
     val size = roundUp(Files.size(Paths.get(s.opromPath)), 4096) / 4
     val oprom = Mem(Bits(32 bits), size)
     BinTools.initRam(oprom, s.opromPath)
-    opromData := oprom.readSync(requestDescriptor.addressDW.resized, True)
+    opromData := Mux(io.oprom_enable, oprom.readSync(requestDescriptor.addressDW.resized, io.oprom_enable), B(0))
   }
 
   val activeRegion = UInt(4 bits)

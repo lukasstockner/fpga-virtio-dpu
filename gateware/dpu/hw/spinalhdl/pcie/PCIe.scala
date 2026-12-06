@@ -13,6 +13,7 @@ import spinal.lib.bus.misc.MaskMapping
 case class PCIeControl() extends Bundle {
   val write_address = UInt(32 bits)
   val write_address_end = UInt(32 bits)
+  val oprom_enable = Bool()
 }
 
 case class PCIeCommands() extends Bundle {
@@ -183,10 +184,12 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
   }
 
   // Virtio
+  val oprom_enable = RegNext(io.control.oprom_enable)
   cdPcie({
     val bar = PcieBasicBars(s)
     bar.io.req << cqBus
     bar.io.rsp >> ccBus
+    bar.io.oprom_enable := BufferCC.withTag(oprom_enable)
 
     val queues = VirtioQueues(s)
     queues.io.req >-> rqBus

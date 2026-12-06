@@ -88,10 +88,11 @@ class DPU(LiteXModule):
             },
         }
 
-        self.csr_command = csr.CSRStorage(name="command", fields=[
+        self.csr_control = csr.CSRStorage(name="control", fields=[
             csr.CSRField(name="reset_pma", pulse=False, description="Write 1 to reset the PMA"),
             csr.CSRField(name="loopback", pulse=False, description="Enable near-end PMA loopback (needs reset!)"),
             csr.CSRField(name="autoneg", pulse=False, description="Enable 802.3 CL73 autonegotiation"),
+            csr.CSRField(name="oprom", pulse=False, description="Enable PCIe option ROM on PF 0"),
         ])
         self.csr_autoneg_tx_0 = csr.CSRStorage(name="autoneg_0_tx", size=48, description="The autoneg page to send on lane 0")
         self.csr_autoneg_tx_1 = csr.CSRStorage(name="autoneg_1_tx", size=48, description="The autoneg page to send on lane 1")
@@ -201,17 +202,18 @@ class DPU(LiteXModule):
             o_qsfp_tx_3_p = pads_serdes.tx_p[3],
             o_qsfp_tx_3_n = pads_serdes.tx_n[3],
 
-            i_commands_nic_reset_pma = self.csr_command.fields.reset_pma,
+            i_commands_nic_reset_pma = self.csr_control.fields.reset_pma,
             i_commands_nic_eye_poll = self.eyePollStatus,
             i_commands_nic_autoneg_rx = self.autonegRxStatus,
             i_commands_pcie_write_address_set = self.csr_sniffer_start.re,
 
-            i_control_nic_autoneg = self.csr_command.fields.autoneg,
-            i_control_nic_loopback = self.csr_command.fields.loopback,
+            i_control_nic_autoneg = self.csr_control.fields.autoneg,
+            i_control_nic_loopback = self.csr_control.fields.loopback,
             i_control_nic_autoneg_page_0 = self.csr_autoneg_tx_0.storage,
             i_control_nic_autoneg_page_1 = self.csr_autoneg_tx_1.storage,
             i_control_nic_autoneg_page_2 = self.csr_autoneg_tx_2.storage,
             i_control_nic_autoneg_page_3 = self.csr_autoneg_tx_3.storage,
+            i_control_pcie_oprom_enable = self.csr_control.fields.oprom,
             i_control_pcie_write_address = self.csr_sniffer_start.storage,
             i_control_pcie_write_address_end = self.csr_sniffer_end.storage,
 
