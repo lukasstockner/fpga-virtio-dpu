@@ -1,3 +1,6 @@
 .metals
 .vscode
 .venv
+*_platform.bin
+*_platform.bit
+.scala-build

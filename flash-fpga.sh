@@ -22,7 +22,7 @@ set_property PROGRAM.CFG_PROGRAM 1 [current_hw_cfgmem]
 set_property PROGRAM.VERIFY 1 [current_hw_cfgmem]
 set_property PROGRAM.CHECKSUM 0 [current_hw_cfgmem]
 set_property PROGRAM.ADDRESS_RANGE {use_file} [current_hw_cfgmem]
-set_property PROGRAM.FILES [list "gateware/build/${BOARD}_platform/gateware/${BOARD}_platform.bin" ] [current_hw_cfgmem]
+set_property PROGRAM.FILES [list "${BOARD}_platform.bin" ] [current_hw_cfgmem]
 set_property PROGRAM.PRM_FILE {} [current_hw_cfgmem]
 set_property PROGRAM.UNUSED_PIN_TERMINATION {pull-none} [current_hw_cfgmem]
 

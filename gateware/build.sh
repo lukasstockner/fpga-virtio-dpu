@@ -1,6 +1,8 @@
 #!/bin/bash
 set -eEuxo pipefail
 
+TARGET=$(pwd)
+
 cd "$(dirname "$0")"
 
 BOARD="$1"
@@ -29,9 +31,12 @@ ARGS=(
     --sys-clk-freq 300e6
     --uart-baudrate 921600
 )
-python3 -m soc.${BOARD}_target --build "${ARGS[@]}"
+python3 -m soc."${BOARD}_target" --build "${ARGS[@]}"
 
 # Check for errors
 grep "All user specified timing constraints are met" "${BUILD}/gateware/${BOARD}_platform_timing.rpt"
 ! grep "ERROR:" "${BUILD}/gateware/vivado.log" || exit 1
 grep "CRITICAL WARNING:" "${BUILD}/gateware/vivado.log" || true
+
+# Copy output
+cp "${BUILD}/gateware/${BOARD}_platform.bin" "${BUILD}/gateware/${BOARD}_platform.bit" "${TARGET}/"
