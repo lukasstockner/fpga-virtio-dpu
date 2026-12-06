@@ -87,11 +87,8 @@ case class MessageCompleteReq(s: Settings) extends Bundle {
     req
   }
 
-  def toPoller() : PollSlotFreeReq = {
-    val req = PollSlotFreeReq(s)
-    req.queue := this.queue
-    req.slot := this.messageSlot
-    req
+  def toPoller() : UInt = {
+    CombInit(this.queue)
   }
 
   def toReader() : UInt = {
