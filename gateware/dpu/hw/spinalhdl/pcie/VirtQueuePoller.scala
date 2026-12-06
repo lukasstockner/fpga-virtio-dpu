@@ -161,6 +161,13 @@ case class VirtioQueuePoller(s: Settings) extends Component {
   // a flag requesting that queue to be ready-checked.
   val queueNeedsReadyCheck = Reg(Bits(s.numQueues bits)) init 0
 
+  // Tracks whether the queue is currently processing a message.
+  // This is needed to simplify the reset logic - otherwise, we'd need a way to
+  // tell the device implementation to drop an active message.
+  // Alternatively, we could drop the corresponding writes and completes in the
+  // respective components.
+  val queueProcessingMessage = Reg(Bits(s.numQueues bits)) init 0
+
   // Handle info requests
   val info = new Area {
     val active = io.info_req.valid
@@ -170,6 +177,7 @@ case class VirtioQueuePoller(s: Settings) extends Component {
       // Resolve queue numbers to read slots
       val readySlot = slotReadIdx(reqQueue)
       slotsPort.cmd.payload := (reqQueue ## readySlot).asUInt
+      queueProcessingMessage(reqQueue) := True
     }
     val valid = RegNext(active)
     val rspQueue = RegNextWhen(reqQueue, active)
@@ -216,6 +224,7 @@ case class VirtioQueuePoller(s: Settings) extends Component {
     val queue = io.free_cmds.payload
     val ptr = slotReadPtr(queue)
     ptr := ptr + 1
+    queueProcessingMessage(queue) := False
     // After readyChecker to override it during the same cycle
     queueReady(queue) := False
     queueNeedsReadyCheck(queue) := True
@@ -310,7 +319,7 @@ case class VirtioQueuePoller(s: Settings) extends Component {
     // Entry point state: Check if we have a chain to poll, and if yes, fetch its descriptor region address.
     val poll: State = new State with EntryPoint {
       whenIsActive {
-        when (io.queue_reset.valid) {
+        when (io.queue_reset.valid && !queueProcessingMessage(io.queue_reset.payload)) {
           val queue = io.queue_reset.payload
           wrapCounter(queue) := True
           needsPoll(queue) := False
@@ -353,6 +362,7 @@ case class VirtioQueuePoller(s: Settings) extends Component {
         }
       }
     }
+    // Pops messages from the respective FIFO and frees their read slots (if they have one)
     val resetQueueSlot = new State {
       whenIsActive {
         val queue = io.queue_reset.payload
@@ -363,6 +373,7 @@ case class VirtioQueuePoller(s: Settings) extends Component {
         }
         when (!slot.hasReadSlot || io.read_free_cmds.fire) {
           when (slotsEmpty(queue)) {
+            // Acknowledge reset as completed.
             io.queue_reset.ready := True
             goto(poll)
           } otherwise {
