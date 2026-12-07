@@ -18,10 +18,10 @@ case class SniffedTlp() extends Bundle {
 
 case class PcieSniffer(cdPcie: ClockDomain) extends Component {
   val io = new Bundle {
-    val cq = slave Flow(Fragment(TLP(TLP_CQ_User())))
-    val cc = slave Flow(Fragment(TLP(TLP_CC_User())))
-    val rq = slave Flow(Fragment(TLP(TLP_RQ_User())))
-    val rc = slave Flow(Fragment(TLP(TLP_RC_User())))
+    val cq = slave Stream(Fragment(TLP(TLP_CQ_User())))
+    val cc = slave Stream(Fragment(TLP(TLP_CC_User())))
+    val rq = slave Stream(Fragment(TLP(TLP_RQ_User())))
+    val rc = slave Stream(Fragment(TLP(TLP_RC_User())))
 
     val dmaBus = master(AxiLite4WriteOnly(AxiLite4Config(32, 32)))
 
@@ -29,7 +29,7 @@ case class PcieSniffer(cdPcie: ClockDomain) extends Component {
     val writeAddress = out port Reg(UInt(32 bits))
     val writeAddressEnd = in port UInt(32 bits)
 
-    val overflow = out port Bool()
+    val enabled = in port Bool()
   }
 
   def fromStream[T <: Data](payload: Fragment[TLP[T]]): Fragment[SniffedTlp] = {
@@ -52,15 +52,14 @@ case class PcieSniffer(cdPcie: ClockDomain) extends Component {
   val rqFifo = StreamFifoCC(Fragment(SniffedTlp()), 128, cdPcie, this.clockDomain)
   val rcFifo = StreamFifoCC(Fragment(SniffedTlp()), 128, cdPcie, this.clockDomain)
 
+  val enabled = RegNext(io.enabled)
   val push = new ClockingArea(cdPcie) {
-    val overflow = Bits(4 bits)
-    val didOverflow = Reg(Bool()) init False setWhen(overflow.orR)
-    cqFifo.io.push << io.cq.map(fromStream).toStream(overflow(0))
-    ccFifo.io.push << io.cc.map(fromStream).toStream(overflow(1))
-    rqFifo.io.push << io.rq.map(fromStream).toStream(overflow(2))
-    rcFifo.io.push << io.rc.map(fromStream).toStream(overflow(3))
+    val enabledCC = BufferCC.withTag(enabled)
+    cqFifo.io.push << io.cq.map(fromStream).discardWhen(!enabledCC)
+    ccFifo.io.push << io.cc.map(fromStream).discardWhen(!enabledCC)
+    rqFifo.io.push << io.rq.map(fromStream).discardWhen(!enabledCC)
+    rcFifo.io.push << io.rc.map(fromStream).discardWhen(!enabledCC)
   }
-  io.overflow := BufferCC.withTag(push.didOverflow)
 
   val merged = StreamArbiterFactory.roundRobin.fragmentLock.onArgs(cqFifo.io.pop, ccFifo.io.pop, rqFifo.io.pop, rcFifo.io.pop)
 

@@ -84,7 +84,6 @@ class DPU(LiteXModule):
             },
             ("pcie", "sniffer"): {
                 "write_address": 32,
-                "sniffer_overflow": 1,
             },
         }
 
@@ -93,6 +92,7 @@ class DPU(LiteXModule):
             csr.CSRField(name="loopback", pulse=False, description="Enable near-end PMA loopback (needs reset!)"),
             csr.CSRField(name="autoneg", pulse=False, description="Enable 802.3 CL73 autonegotiation"),
             csr.CSRField(name="oprom", pulse=False, description="Enable PCIe option ROM on PF 0"),
+            csr.CSRField(name="sniffer", pulse=False, description="Enable the PCIe TLP sniffer"),
         ])
         self.csr_autoneg_tx_0 = csr.CSRStorage(name="autoneg_0_tx", size=48, description="The autoneg page to send on lane 0")
         self.csr_autoneg_tx_1 = csr.CSRStorage(name="autoneg_1_tx", size=48, description="The autoneg page to send on lane 1")
@@ -214,6 +214,7 @@ class DPU(LiteXModule):
             i_control_nic_autoneg_page_2 = self.csr_autoneg_tx_2.storage,
             i_control_nic_autoneg_page_3 = self.csr_autoneg_tx_3.storage,
             i_control_pcie_oprom_enable = self.csr_control.fields.oprom,
+            i_control_pcie_sniffer_enable = self.csr_control.fields.sniffer,
             i_control_pcie_write_address = self.csr_sniffer_start.storage,
             i_control_pcie_write_address_end = self.csr_sniffer_end.storage,
 

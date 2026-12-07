@@ -14,6 +14,7 @@ case class PCIeControl() extends Bundle {
   val write_address = UInt(32 bits)
   val write_address_end = UInt(32 bits)
   val oprom_enable = Bool()
+  val sniffer_enable = Bool()
 }
 
 case class PCIeCommands() extends Bundle {
@@ -45,8 +46,6 @@ case class PCIeStatus() extends Bundle {
   val controller = PCIeControllerStatus()
 
   val write_address = UInt(32 bits)
-
-  val sniffer_overflow = Bool()
 }
 
 // The entire PCIe subsystem.
@@ -141,28 +140,43 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
   ip.io.free_run_clock := io.free_clk
 
   // Connect AXI-Stream
-  val cqBus = ip.io.m_axis_cq.toTLP()
-  val ccBus = ip.io.s_axis_cc.toTLP()
-  val rqBus = ip.io.s_axis_rq.toTLP()
-  val rcBus = ip.io.m_axis_rc.toTLP()
+  val cqBus = Stream(Fragment(TLP(TLP_CQ_User())))
+  val ccBus = Stream(Fragment(TLP(TLP_CC_User())))
+  val rqBus = Stream(Fragment(TLP(TLP_RQ_User())))
+  val rcBus = Stream(Fragment(TLP(TLP_RC_User())))
 
   if (with_sniffer) {
     val sniffer = PcieSniffer(cdPcie)
-    cdPcie({
-      sniffer.io.cq <-< cqBus.asFlow
-      sniffer.io.cc <-< ccBus.asFlow
-      sniffer.io.rq <-< rqBus.asFlow
-      sniffer.io.rc <-< rcBus.asFlow
-    })
+
+    cdPcie {
+      val (cq0, cq1) = StreamFork2(ip.io.m_axis_cq.toTLP())
+      val (cc0, cc1) = StreamFork2(ccBus)
+      val (rq0, rq1) = StreamFork2(rqBus)
+      val (rc0, rc1) = StreamFork2(ip.io.m_axis_rc.toTLP())
+
+      sniffer.io.cq <-< cq1
+      sniffer.io.cc <-< cc1
+      sniffer.io.rq <-< rq1
+      sniffer.io.rc <-< rc1
+
+      cqBus << cq0
+      ip.io.s_axis_cc.toTLP() << cc0
+      ip.io.s_axis_rq.toTLP() << rq0
+      rcBus << rc0
+    }
+
     sniffer.io.dmaBus >> io.dmaBus
     io.status.write_address := sniffer.io.writeAddress
-    io.status.sniffer_overflow := sniffer.io.overflow
     sniffer.io.writeAddressEnd := io.control.write_address_end
     sniffer.io.writeAddressSet.payload := io.control.write_address
     sniffer.io.writeAddressSet.valid := io.commands.write_address_set
+    sniffer.io.enabled := io.control.sniffer_enable
   } else {
     io.status.write_address := U(0)
-    io.status.sniffer_overflow := False
+    cqBus << ip.io.m_axis_cq.toTLP()
+    ccBus >> ip.io.s_axis_cc.toTLP()
+    rqBus >> ip.io.s_axis_rq.toTLP()
+    rcBus << ip.io.m_axis_rc.toTLP()
   }
 
   // Config space
