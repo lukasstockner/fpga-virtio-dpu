@@ -12,7 +12,6 @@ from cocotb.queue import Queue
 from fractions import Fraction
 
 from cocotbext.axi import AxiStreamBus, AddressSpace, MemoryRegion, Pool
-from cocotbext.pcie.core.caps import MsiCapability
 from cocotbext.pcie.core.caps.common import PciCapId, PciCap
 from cocotbext.pcie.core import RootComplex
 from cocotbext.pcie.core.tlp import Tlp
@@ -81,6 +80,29 @@ class MappedRegion:
     async def write(self, address, data):
         assert address + len(data) <= self.length
         await self.window.write(address + self.offset, data)
+
+    async def read1(self, address):
+        return int.from_bytes(await self.read(address, 1), 'little')
+
+    async def read2(self, address):
+        return int.from_bytes(await self.read(address, 2), 'little')
+
+    async def read4(self, address):
+        return int.from_bytes(await self.read(address, 4), 'little')
+
+    async def write1(self, address, data: int):
+        await self.write(address, data.to_bytes(1, 'little'))
+
+    async def write2(self, address, data: int):
+        await self.write(address, data.to_bytes(2, 'little'))
+
+    async def write4(self, address, data: int):
+        await self.write(address, data.to_bytes(4, 'little'))
+
+    async def write8(self, address, data: int):
+        byte = data.to_bytes(8, 'little')
+        await self.write(address, byte[0:4])
+        await self.write(address + 4, byte[4:8])
 
 # from cocotbext-pcie rc.py, patched with random delay
 async def handle_mem_read_tlp(self, tlp):
@@ -377,102 +399,97 @@ async def setupPCIe(dut):
 
     return (devs, rc.mem_pool, [dev.msi_vectors for dev in devs])
 
-async def setupVirtio(dev, mem_pool, log: logging.Logger):
-    log.setLevel(logging.INFO)
-    common_ptr = await get_cap(dev, 1, log)
-    isr_ptr = await get_cap(dev, 3, log)
-    notify_ptr = await get_cap(dev, 2, log)
-    device_ptr = await get_cap(dev, 4, log)
+class VirtioDevice:
+    def __init__(self, dev: PciDevice, vecs: list[MsiVector], log: logging.Logger) -> None:
+        self.dev = dev
+        self.vecs = vecs
+        self.log = log
+        self.notify_lock = Lock()
 
-    common = await MappedRegion().map(dev, common_ptr, log)
-    isr = await MappedRegion().map(dev, isr_ptr, log)
-    notify = await MappedRegion().map(dev, notify_ptr, log)
-    device = await MappedRegion().map(dev, device_ptr, log)
+    async def initialize(self, mem_pool: Pool, queue_names: list[str]):
+        common_ptr = await get_cap(self.dev, 1, self.log)
+        isr_ptr = await get_cap(self.dev, 3, self.log)
+        notify_ptr = await get_cap(self.dev, 2, self.log)
+        device_ptr = await get_cap(self.dev, 4, self.log)
 
-    # RESET -> ACKNOWLEDGE -> DRIVER
-    await common.write(20, b'\x00')
-    for _ in range(100):
-        if await common.read(20, 1) == b'\x00':
-            break
-        await Timer(100, 'ns')
-    else:
-        assert False
-    await common.write(20, b'\x01')
-    await common.write(20, b'\x03')
-    assert (await common.read(20, 1)) == b'\x03'
-    log.info("Handshake done")
+        common = await MappedRegion().map(self.dev, common_ptr, self.log)
+        isr = await MappedRegion().map(self.dev, isr_ptr, self.log)
+        notify = await MappedRegion().map(self.dev, notify_ptr, self.log)
+        device = await MappedRegion().map(self.dev, device_ptr, self.log)
 
-    # Read device feature bits (slot 0 and 1)
-    await common.write(0, b'\x00\x00\x00\x00')
-    feat0 = await common.read(4, 4)
-    await common.write(0, b'\x01\x00\x00\x00')
-    feat1 = await common.read(4, 4)
+        # RESET -> ACKNOWLEDGE -> DRIVER
+        await common.write1(20, 0x00)
+        for _ in range(100):
+            if await common.read1(20) == 0x00:
+                break
+            await Timer(100, 'ns')
+        else:
+            assert False
+        await common.write1(20, 0x01)
+        await common.write1(20, 0x03)
+        assert (await common.read1(20)) == 0x03
+        self.log.info("Handshake done")
 
-    # Write driver feature bits (slot 0 and 1)
-    await common.write(8, b'\x00\x00\x00\x00')
-    await common.write(12, feat0)
-    await common.write(8, b'\x01\x00\x00\x00')
-    await common.write(12, feat1)
+        # Read device feature bits (slot 0 and 1)
+        await common.write4(0, 0)
+        feat0 = await common.read4(4)
+        await common.write4(0, 1)
+        feat1 = await common.read4(4)
 
-    # FEATURES_OK, and check if accepted
-    await common.write(20, b'\x0b')
-    assert (await common.read(20, 1)) == b'\x0b'
-    log.info("Feature negotiation done")
+        # Write driver feature bits (slot 0 and 1)
+        await common.write4(8, 0)
+        await common.write4(12, feat0)
+        await common.write4(8, 1)
+        await common.write4(12, feat1)
 
-    # Common MSI-X
-    await common.write(16, b'\x00\x00')
-    assert (await common.read(16, 2)) == b'\x00\x00'
+        # FEATURES_OK, and check if accepted
+        await common.write1(20, 0x0b)
+        assert (await common.read1(20)) == 0x0b
+        self.log.info("Feature negotiation done")
 
-    num_queues = int.from_bytes(await common.read(18, 2), 'little')
-    m_desc: list[MemoryRegion] = []
-    m_driver: list[MemoryRegion] = []
-    m_device: list[MemoryRegion] = []
-    queue_sizes = []
-    for queue in range(num_queues):
-        # queue_select
-        await common.write(22, queue.to_bytes(2, 'little'))
+        # Common MSI-X
+        await common.write2(16, 0)
+        assert (await common.read2(16)) == 0
 
-        queue_size = int.from_bytes(await common.read(24, 2), 'little')
-        assert queue_size > 0
-        await common.write(24, queue_size.to_bytes(2, 'little'))
-        assert (await common.read(24, 2) == queue_size.to_bytes(2, 'little'))
-        queue_sizes.append(queue_size)
+        num_queues = await common.read2(18)
+        self.queues: list[VirtQueue] = []
+        for queue in range(num_queues):
+            # queue_select
+            await common.write2(22, queue)
 
-        # queue_msix_vector
-        assert (await common.read(26, 2)) == 0xffff.to_bytes(2, 'little')
-        await common.write(26, (queue + 1).to_bytes(2, 'little'))
-        assert (await common.read(26, 2)) == (queue + 1).to_bytes(2, 'little')
+            queue_size = await common.read2(24)
+            assert queue_size > 0
+            await common.write2(24, queue_size)
+            assert (await common.read2(24) == queue_size)
 
-        desc = mem_pool.alloc_region(queue_size * 16)
-        driver = mem_pool.alloc_region(4)
-        device = mem_pool.alloc_region(4)
+            # queue_msix_vector
+            assert (await common.read2(26)) == 0xffff
+            await common.write2(26, queue + 1)
+            assert (await common.read2(26)) == queue + 1
 
-        m_desc.append(desc)
-        m_driver.append(driver)
-        m_device.append(device)
+            desc = mem_pool.alloc_region(queue_size * 16)
+            driver = mem_pool.alloc_region(4)
+            device = mem_pool.alloc_region(4)
 
-        desc_addr = desc.get_absolute_address(0).to_bytes(8, 'little')
-        driver_addr = driver.get_absolute_address(0).to_bytes(8, 'little')
-        device_addr = device.get_absolute_address(0).to_bytes(8, 'little')
-        await common.write(32, desc_addr[0:4])
-        await common.write(36, desc_addr[4:8])
-        await common.write(40, driver_addr[0:4])
-        await common.write(44, driver_addr[4:8])
-        await common.write(48, device_addr[0:4])
-        await common.write(52, device_addr[4:8])
+            desc_addr = desc.get_absolute_address(0)
+            driver_addr = driver.get_absolute_address(0)
+            device_addr = device.get_absolute_address(0)
+            await common.write8(32, desc_addr)
+            await common.write8(40, driver_addr)
+            await common.write8(48, device_addr)
 
-        # queue_enable
-        assert (await common.read(28, 2)) == b'\x00\x00'
-        await common.write(28, b'\x01\x00')
-        assert (await common.read(28, 2)) == b'\x01\x00'
-        log.info(f"Queue {queue} enabled, size {queue_size}, desc address {desc.get_absolute_address(0):016x}")
+            # queue_enable
+            assert (await common.read2(28)) == 0x00
+            await common.write2(28, 0x01)
+            assert (await common.read2(28)) == 0x01
+            self.log.info(f"Queue {queue} enabled, size {queue_size}, desc address {desc_addr:016x}")
 
-    # DRIVER_OK, and check if accepted
-    await common.write(20, b'\x0f')
-    assert (await common.read(20, 1)) == b'\x0f'
-    log.info("VirtIO initialization done")
+            self.queues.append(VirtQueue(self.log.getChild(queue_names[queue]), queue, queue_size, desc, notify, self.notify_lock, self.vecs[queue + 1]))
 
-    return (m_desc, queue_sizes, notify)
+        # DRIVER_OK, and check if accepted
+        await common.write1(20, 0x0f)
+        assert (await common.read1(20)) == 0x0f
+        self.log.info("VirtIO initialization done")
 
 async def setup40G(dut):
     for lane in range(4):
@@ -634,6 +651,7 @@ class VirtQueue:
             self.device_wrap = not self.device_wrap
 
     def bump_next_used(self, num):
+        self.log.debug(f"Bump next_used {self.next_used} by {num}")
         self.next_used = self.next_used + num
         if self.next_used >= self.size:
             self.next_used -= self.size
@@ -736,7 +754,7 @@ async def driveTx(queue: VirtQueue, pool: Pool, txPort: int):
                 avail_pages.append(id)
     cocotb.start_soon(pop())
 
-    prbs = [prbs31(txPort + 10*rxPort) for rxPort in range(3)]
+    packetCounters = [0 for _ in range(3)]
     while True:
         num_packets = int(pow(2, random.random() * 8))
         for _ in range(num_packets):
@@ -749,9 +767,11 @@ async def driveTx(queue: VirtQueue, pool: Pool, txPort: int):
             iovecs.append((id, False, buf))
 
             rxPort = random.randint(0, 2)
+            packetCtr = packetCounters[rxPort]
+            packetCounters[rxPort] += 1
 
             data_length = int(pow(2, random.random() * 7.15 + 6))
-            data = bytearray([rxPort, txPort]) + bytearray(next(prbs[rxPort]) for _ in range(data_length-2))
+            data = bytearray([rxPort, txPort]) + packetCtr.to_bytes(4, 'big') + bytearray(random.Random(packetCtr).randbytes(data_length - 6))
 
             for pos in range(0, len(data), 4096):
                 (id, buf) = get_page()
@@ -763,9 +783,9 @@ async def driveTx(queue: VirtQueue, pool: Pool, txPort: int):
 
             await queue.make_available(iovecs)
         queue.log.info("Burst submitted")
-        #await queue.drain()
-        #queue.log.info("Queue drained")
-        #await Timer(random.randint(1, 20000), 'ns')
+        await queue.drain()
+        queue.log.info("Queue drained")
+        await Timer(random.randint(1, 20000), 'ns')
 
 async def driveRx(queue: VirtQueue, pool: Pool, rxPort: int):
     page_region = pool.alloc_region(16384 * 4096)
@@ -776,9 +796,10 @@ async def driveRx(queue: VirtQueue, pool: Pool, rxPort: int):
         page = page_region.create_window(4096 * id, 4096)
         return (id, page)
 
-    prbs = [prbs31(txPort + 10*rxPort) for txPort in range(3)]
+    packetCounters = [-1 for _ in range(3)]
 
     async def pop():
+        numPkts = 0
         while True:
             (iovecs, length, write) = await queue.completion_queue.get()
             assert write
@@ -787,21 +808,33 @@ async def driveRx(queue: VirtQueue, pool: Pool, rxPort: int):
             # Check packet data
             packetLen = length - 12
             txPort = None
+            rand = None
             for i, (_, buf) in enumerate(iovecs[1:]):
                 data = await buf.read(0, min(packetLen, 4096))
                 packetLen -= len(data)
                 if i == 0:
                     assert data[0] == rxPort
                     txPort = data[1]
-                    data = data[2:]
-                assert txPort is not None
-                #for byte in data:
-                #    assert byte == next(prbs[txPort])
+
+                    packetCtr = int.from_bytes(data[2:6], 'big')
+                    # The counter can jump backwards after a reset,
+                    # since there may still be pre-reset packets in
+                    # the queue.
+                    assert packetCtr > packetCounters[txPort] or numPkts < 32
+                    packetCounters[txPort] = packetCtr
+                    rand = random.Random(packetCtr).randbytes(length - 18)
+
+                    data = data[6:]
+                assert rand is not None
+                assert data == rand[:len(data)]
+                rand = rand[len(data):]
                 if packetLen == 0: break
 
             # Free iovec pages
             for (id, _) in iovecs:
                 avail_pages.append(id)
+
+            numPkts += 1
     cocotb.start_soon(pop())
 
     while True:
@@ -816,6 +849,28 @@ async def driveRx(queue: VirtQueue, pool: Pool, rxPort: int):
         iovecs += [(id, True, buf) for (id, buf) in data_pages]
 
         await queue.make_available(iovecs)
+
+class VirtioNet(VirtioDevice):
+    def __init__(self, dev: PciDevice, vecs: list[MsiVector], port: int):
+        super().__init__(dev, vecs, logging.getLogger(f"virtio-net-{port}"))
+        self.log.setLevel(logging.INFO)
+        self.port = port
+
+    async def run(self, pool: Pool):
+        await self.initialize(pool, ['rx', 'tx'])
+
+        self.rx = cocotb.start_soon(driveRx(self.queues[0], pool, self.port))
+        self.tx = cocotb.start_soon(driveTx(self.queues[1], pool, self.port))
+
+    def report(self, secs: float):
+        rx = self.queues[0]
+        tx = self.queues[1]
+        msg_tx = f"{tx.msg_avail}/{tx.msg_used} ({tx.bytes_out} B, {tx.bytes_out / (1024 * 1024 * secs)} MiB/s)"
+        msg_rx = f"{rx.msg_avail}/{rx.msg_used} ({rx.bytes_in} B, {rx.bytes_in / (1024 * 1024 * secs)} MiB/s)"
+        self.log.info(f"TX {msg_tx}, RX {msg_rx}")
+
+    def getInOut(self):
+        return (self.queues[0].bytes_in, self.queues[1].bytes_out)
 
 async def waitUntilTrue(sig, clk, max_cycles):
     for _ in range(max_cycles):
@@ -861,24 +916,28 @@ async def test(dut):
     (devs, pool, vecs) = await setupPCIe(dut)
     log.info("PCIe device enumeration done")
 
-    queues = []
+    nics: list[VirtioNet] = []
     for i in range(3):
-        (desc, queue_sizes, notify) = await setupVirtio(devs[i], pool, logging.getLogger(f"virtio{i}"))
-
-        notify_lock = Lock()
-        loggers = [logging.getLogger(f"rx{i}"), logging.getLogger(f"tx{i}")]
-        funcQueues = [VirtQueue(log, id, size, desc, notify, notify_lock, vec) for (id, (log, size, desc, vec)) in enumerate(zip(loggers, queue_sizes, desc, vecs[i][1:]))]
-        cocotb.start_soon(driveRx(funcQueues[0], pool, i))
-        cocotb.start_soon(driveTx(funcQueues[1], pool, i))
-        queues.append(funcQueues)
+        nic = VirtioNet(devs[i], vecs[i], i)
+        await nic.run(pool)
+        nics.append(nic)
 
     for t in range(10000):
         await Timer(100, 'us')
         sec = (t+1)/10000
-        for f in range(3):
-            msg_tx = f"{queues[f][1].msg_avail}/{queues[f][1].msg_used} ({queues[f][1].bytes_out} B, {queues[f][1].bytes_out / (1024 * 1024 * sec)} MiB/s)"
-            msg_rx = f"{queues[f][0].msg_avail}/{queues[f][0].msg_used} ({queues[f][0].bytes_in} B, {queues[f][0].bytes_in / (1024 * 1024 * sec)} MiB/s)"
-            log.info(f"Function {f}: TX {msg_tx}, RX {msg_rx}")
-        msg_tx = f"{sum(queue[1].bytes_out for queue in queues) / (1024 * 1024 * sec)} MiB/s"
-        msg_rx = f"{sum(queue[0].bytes_in for queue in queues) / (1024 * 1024 * sec)} MiB/s"
+        rx = 0
+        tx = 0
+        for nic in nics:
+            nic.report(sec)
+            (qRx, qTx) = nic.getInOut()
+            rx += qRx
+            tx += qTx
+        msg_tx = f"{tx / (1024 * 1024 * sec)} MiB/s"
+        msg_rx = f"{rx / (1024 * 1024 * sec)} MiB/s"
         log.info(f"Total: TX {msg_tx}, RX {msg_rx}")
+
+    for nic in nics:
+        nic.rx.cancel()
+        nic.tx.cancel()
+        for q in nic.queues:
+            q.msix.cb.clear()

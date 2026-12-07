@@ -39,6 +39,7 @@ bin/
 *.cf
 *.json
 *.vcd
+*.fst
 
 # Gen
 hw/gen
