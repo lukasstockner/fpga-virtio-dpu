@@ -10,43 +10,43 @@ import spinal.lib.fsm.EntryPoint
 
 case class DummyDevice(s: Settings) extends Component {
   val io = new Bundle {
-    val msg_queues_ready = in port Bits(s.numQueues bits)
-    val msg_complete = master Stream (MessageCompleteReq(s))
+    val queue_ready = in port Bits(s.numQueues bits)
+    val complete_cmd = master Stream (MessageCompleteCmd(s))
 
     // Channel to read message data
-    val msg_read_req = master Stream (MessageReadReq(s))
-    val msg_read_rsp = slave Stream (Fragment(Bits(128 bits)))
+    val read_req = master Stream (MessageReadReq(s))
+    val read_rsp = slave Stream (Fragment(Bits(128 bits)))
 
     // Channel to write message data
-    val msg_write = master Stream(Fragment(MessageWriteReq(s)))
+    val write_cmd = master Stream(Fragment(MessageWriteCmd(s)))
 
     // Channel to resolve queue numbers to message info
-    val msg_info_req = master Flow(UInt(s.queueBits))
-    val msg_info_rsp = slave Stream(MessageInfo(s))
+    val message_req = master Flow(UInt(s.queueBits))
+    val message_rsp = slave Stream(MessageInfo(s))
   }
 
-  io.msg_write.setIdle()
-  io.msg_read_req.setIdle()
-  io.msg_read_rsp.setBlocked()
-  io.msg_complete.setIdle()
-  io.msg_info_req.setIdle()
-  io.msg_info_rsp.setBlocked()
+  io.write_cmd.setIdle()
+  io.read_req.setIdle()
+  io.read_rsp.setBlocked()
+  io.complete_cmd.setIdle()
+  io.message_req.setIdle()
+  io.message_rsp.setBlocked()
 
   val fsm = new StateMachine {
     val queue = Reg(UInt(s.queueBits))
     val info = Reg(MessageInfo(s))
     val init: State = new State with EntryPoint {
       whenIsActive {
-        when (io.msg_queues_ready.orR) {
-          val next = OHToUInt(OHMasking.first(io.msg_queues_ready))
+        when (io.queue_ready.orR) {
+          val next = OHToUInt(OHMasking.first(io.queue_ready))
           queue := next
-          io.msg_info_req.push(next)
-          io.msg_info_rsp.ready := True
-          when(io.msg_info_rsp.fire) {
-            info := io.msg_info_rsp.payload
-            when (io.msg_info_rsp.payload.readLen > 0 && io.msg_info_rsp.payload.writeLen > 0) {
+          io.message_req.push(next)
+          io.message_rsp.ready := True
+          when(io.message_rsp.fire) {
+            info := io.message_rsp.payload
+            when (io.message_rsp.payload.readLen > 0 && io.message_rsp.payload.writeLen > 0) {
               goto(startRead)
-            } elsewhen (io.msg_info_rsp.payload.writeLen > 0) {
+            } elsewhen (io.message_rsp.payload.writeLen > 0) {
               goto(write)
             } otherwise {
               goto(complete)
@@ -60,26 +60,26 @@ case class DummyDevice(s: Settings) extends Component {
       whenIsActive {
         val smallerLen = Mux(info.writeLen > info.readLen, info.readLen, info.writeLen)
         copyLen := smallerLen.resize(32 bits)
-        io.msg_read_req.payload.slot := info.readSlot
-        io.msg_read_req.payload.pos := U(0)
-        io.msg_read_req.payload.end := ((smallerLen-1) >> 4).resized
-        io.msg_read_req.valid := True
-        when (io.msg_read_req.fire) {
+        io.read_req.payload.slot := info.readSlot
+        io.read_req.payload.pos := U(0)
+        io.read_req.payload.end := ((smallerLen-1) >> 4).resized
+        io.read_req.valid := True
+        when (io.read_req.fire) {
           goto(stream)
         }
       }
     }
     val stream = new State {
       whenIsActive {
-        io.msg_write.payload.fragment.queue := queue
-        io.msg_write.payload.fragment.slot := info.messageSlot
-        io.msg_write.payload.fragment.pos := U(0)
-        io.msg_write.payload.fragment.length := copyLen
-        io.msg_write.payload.fragment.data := io.msg_read_rsp.payload.fragment
-        io.msg_write.payload.last := io.msg_read_rsp.payload.last
-        io.msg_write.valid := io.msg_read_rsp.valid
-        io.msg_read_rsp.ready := io.msg_write.ready
-        when (io.msg_write.lastFire) {
+        io.write_cmd.payload.fragment.queue := queue
+        io.write_cmd.payload.fragment.slot := info.messageSlot
+        io.write_cmd.payload.fragment.pos := U(0)
+        io.write_cmd.payload.fragment.length := copyLen
+        io.write_cmd.payload.fragment.data := io.read_rsp.payload.fragment
+        io.write_cmd.payload.last := io.read_rsp.payload.last
+        io.write_cmd.valid := io.read_rsp.valid
+        io.read_rsp.ready := io.write_cmd.ready
+        when (io.write_cmd.lastFire) {
           when (info.writeLen > info.readLen) {
             goto(write)
           } otherwise {
@@ -94,17 +94,17 @@ case class DummyDevice(s: Settings) extends Component {
         writePos := copyLen
       }
       whenIsActive {
-        io.msg_write.payload.fragment.queue := queue
-        io.msg_write.payload.fragment.slot := info.messageSlot
-        io.msg_write.payload.fragment.pos := copyLen
-        io.msg_write.payload.fragment.length := (info.writeLen - copyLen)
-        io.msg_write.payload.fragment.data := (writePos + 12) ## (writePos + 8) ## (writePos + 4) ## writePos
-        io.msg_write.payload.last := (writePos + 16) >= info.writeLen
-        io.msg_write.valid := True
-        when (io.msg_write.fire) {
+        io.write_cmd.payload.fragment.queue := queue
+        io.write_cmd.payload.fragment.slot := info.messageSlot
+        io.write_cmd.payload.fragment.pos := copyLen
+        io.write_cmd.payload.fragment.length := (info.writeLen - copyLen)
+        io.write_cmd.payload.fragment.data := (writePos + 12) ## (writePos + 8) ## (writePos + 4) ## writePos
+        io.write_cmd.payload.last := (writePos + 16) >= info.writeLen
+        io.write_cmd.valid := True
+        when (io.write_cmd.fire) {
           writePos := writePos + 16
         }
-        when (io.msg_write.lastFire) {
+        when (io.write_cmd.lastFire) {
           goto(complete)
         }
       }
@@ -112,9 +112,9 @@ case class DummyDevice(s: Settings) extends Component {
     val complete = new State {
       whenIsActive {
         
-        io.msg_complete.payload := info.toCompletion(queue, info.writeLen)
-        io.msg_complete.valid := True
-        when (io.msg_complete.fire) {
+        io.complete_cmd.payload := info.toCompletion(queue, info.writeLen)
+        io.complete_cmd.valid := True
+        when (io.complete_cmd.fire) {
           goto (init)
         }
       }

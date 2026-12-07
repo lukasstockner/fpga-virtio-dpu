@@ -8,7 +8,7 @@ import spinal.lib.fsm.StateMachine
 import spinal.lib.fsm.State
 import spinal.lib.fsm.EntryPoint
 
-case class CompleteReq(s: Settings) extends Bundle {
+case class CompleteCmd(s: Settings) extends Bundle {
   // Which queue the completion belongs to.
   val queue = UInt(s.queueBits)
   // How many descriptors this message used.
@@ -21,17 +21,16 @@ case class CompleteReq(s: Settings) extends Bundle {
 
 case class VirtioQueueCompleter(s: Settings) extends Component {
   val io = new Bundle {
-    val req = master Stream (Fragment(TLP(TLP_RQ_User())))
-    val rsp = slave Stream (Fragment(TLP(TLP_RC_User())))
+    val tlp_rq = master Stream (Fragment(TLP(TLP_RQ_User())))
 
-    val cmds = slave Stream (CompleteReq(s))
+    val cmd = slave Stream (CompleteCmd(s))
 
     val msix_trigger = master Flow(MsiXTrigger(s))
 
     val queue_reset = slave Stream (UInt(s.queueBits))
 
     val queue_info_req = master Stream (UInt(s.queueBits))
-    val queue_info_rsp = slave Flow (VirtioQueueInfo())
+    val queue_info_rsp = slave Stream (VirtioQueueInfo())
   }
 
   val wrapCounter = Reg(Bits(s.numQueues bits))
@@ -43,33 +42,40 @@ case class VirtioQueueCompleter(s: Settings) extends Component {
   val queuePtrWrite = queuePtrs.writePort()
   queuePtrWrite.setIdle()
 
-  io.req.setIdle()
-  io.rsp.setBlocked()
+  io.tlp_rq.setIdle()
   io.queue_info_req.setIdle()
+  io.queue_info_rsp.setBlocked()
   io.msix_trigger.setIdle()
   io.queue_reset.setBlocked()
 
   // Queue for completion requests.
-  val cmds = StreamFifo(CompleteReq(s), 4)
-  cmds.io.push << io.cmds
-  cmds.io.pop.ready := False
+  val commands = StreamFifo(CompleteCmd(s), 4)
+  commands.io.push << io.cmd
+  commands.io.pop.ready := False
 
   val fsm = new StateMachine {
-    val entry = Reg(cmds.io.pop.payloadType)
-    val queuePtrReadPos = CombInit(entry.queue)
-    val queuePtr = queuePtrs.readSync(queuePtrReadPos)
-    val queueInfo = Reg(VirtioQueueInfo())
+    val command = commands.io.pop.payload
+    val queuePtr = queuePtrs.readSync(command.queue)
+
+    // Receive queue info
+    val infoValidReg = Reg(Bool) init False clearWhen io.queue_info_req.fire setWhen io.queue_info_rsp.fire
+    val infoValid = infoValidReg || io.queue_info_rsp.fire
+    val infoReg = Reg(VirtioQueueInfo())
+    val info = CombInit(infoReg)
+    when (io.queue_info_rsp.fire) {
+      infoReg := io.queue_info_rsp.payload
+      info := io.queue_info_rsp.payload
+    }
 
     // Entry point state: Wait for an iovec in the queue.
     val idle = new State with EntryPoint {
       whenIsActive {
-        cmds.io.pop.ready := io.queue_info_req.ready
-        when(cmds.io.pop.fire) {
-          entry := cmds.io.pop.payload
-          queuePtrReadPos := cmds.io.pop.payload.queue // Ensure the read is ready next cycle
-          io.queue_info_req.payload := cmds.io.pop.payload.queue
+        when(commands.io.pop.valid) {
+          io.queue_info_req.payload := command.queue
           io.queue_info_req.valid := True
-          goto(sendHeader)
+          when (io.queue_info_req.fire) {
+            goto(sendHeader)
+          }
         }
         when (io.queue_reset.valid) {
           wrapCounter(io.queue_reset.payload) := True
@@ -81,14 +87,9 @@ case class VirtioQueueCompleter(s: Settings) extends Component {
       }
     }
     // Send the first fragment of the DMA write (contains the header).
-    val queueInfoValid = Reg(Bool) init False clearWhen io.queue_info_req.fire setWhen io.queue_info_rsp.fire
     val sendHeader = new State {
       whenIsActive {
-        val info = CombInit(queueInfo)
-        when (io.queue_info_rsp.valid) {
-          queueInfo := io.queue_info_rsp.payload
-          info := io.queue_info_rsp.payload
-        }
+        io.queue_info_rsp.ready := !infoValidReg
 
         val desc = PcieRQDescriptor()
         desc.addressType := B"2'b00"
@@ -114,55 +115,59 @@ case class VirtioQueueCompleter(s: Settings) extends Component {
         desc.attrs.relaxedOrdering := False
         desc.forceECRC := False
 
-        io.req.valid := queueInfoValid || io.queue_info_rsp.fire
-        io.req.payload.last := False
-        io.req.payload.fragment.data := desc.asBits
-        io.req.payload.fragment.keep_dw := B"4'b1111"
-        io.req.payload.fragment.user.first_be := B"4'b1111"
-        io.req.payload.fragment.user.last_be := B"4'b1111"
+        io.tlp_rq.valid := infoValid || io.queue_info_rsp.fire
+        io.tlp_rq.payload.last := False
+        io.tlp_rq.payload.fragment.data := desc.asBits
+        io.tlp_rq.payload.fragment.keep_dw := B"4'b1111"
+        io.tlp_rq.payload.fragment.user.first_be := B"4'b1111"
+        io.tlp_rq.payload.fragment.user.last_be := B"4'b1111"
 
-        when(io.req.fire) {
+        when(io.tlp_rq.fire) {
           goto(sendData)
         }
       }
     }
     // Send the second fragment of the DMA write (contains the descriptor).
     val sendData: State = new State {
+      onExit {
+        // Pop command
+        commands.io.pop.ready := True
+      }
       whenIsActive {
         val desc = PackedDescriptor()
         desc.addr := U(0)
-        desc.length := entry.length
-        desc.id := entry.id
+        desc.length := command.length
+        desc.id := command.id
         desc.flag_next := False
-        desc.flag_write := entry.length =/= U(0)
+        desc.flag_write := command.length =/= U(0)
         desc.flag_indirect := False
         desc.reserved1 := B(0)
         desc.reserved2 := B(0)
 
-        desc.flag_avail := wrapCounter(entry.queue)
-        desc.flag_used := wrapCounter(entry.queue)
+        desc.flag_avail := wrapCounter(command.queue)
+        desc.flag_used := wrapCounter(command.queue)
 
-        io.req.valid := True
-        io.req.payload.last := True
-        io.req.payload.fragment.data := desc.asBits
-        io.req.payload.fragment.keep_dw := B"4'b1111"
-        io.req.payload.fragment.user.first_be := B"4'b1111"
-        io.req.payload.fragment.user.last_be := B"4'b1111"
+        io.tlp_rq.valid := True
+        io.tlp_rq.payload.last := True
+        io.tlp_rq.payload.fragment.data := desc.asBits
+        io.tlp_rq.payload.fragment.keep_dw := B"4'b1111"
+        io.tlp_rq.payload.fragment.user.first_be := B"4'b1111"
+        io.tlp_rq.payload.fragment.user.last_be := B"4'b1111"
 
-        when(io.req.fire) {
-          val nextPtr = queuePtr +^ entry.numDesc
+        when(io.tlp_rq.fire) {
+          val nextPtr = queuePtr +^ command.numDesc
           val nextPtrWrap = CombInit(nextPtr)
-          when(nextPtr >= queueInfo.size) {
-            nextPtrWrap := nextPtr - queueInfo.size
-            wrapCounter(entry.queue) := ~wrapCounter(entry.queue)
+          when(nextPtr >= info.size) {
+            nextPtrWrap := nextPtr - info.size
+            wrapCounter(command.queue) := ~wrapCounter(command.queue)
           }
           queuePtrWrite.valid := True
-          queuePtrWrite.payload.address := entry.queue
+          queuePtrWrite.payload.address := command.queue
           queuePtrWrite.payload.data := nextPtrWrap.resize(16 bits)
           // TODO: Check if device has suppressed notifications (not mandatory, would require a DMA read)
-          io.msix_trigger.payload.func := queueInfo.func.resized
-          io.msix_trigger.payload.vector := queueInfo.msix_vector.resized
-          io.msix_trigger.valid := queueInfo.msix_vector =/= U"16'xffff"
+          io.msix_trigger.payload.func := info.func.resized
+          io.msix_trigger.payload.vector := info.msix_vector.resized
+          io.msix_trigger.valid := info.msix_vector =/= U"16'xffff"
           goto(idle)
         }
       }

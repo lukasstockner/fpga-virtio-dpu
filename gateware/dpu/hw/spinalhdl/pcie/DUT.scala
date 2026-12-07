@@ -16,13 +16,13 @@ case class DUT() extends Component {
   val pcie = PcieSystem(false, false, settings)
   new ClockingArea(pcie.cdPcie) {
     val device = DummyDevice(settings)
-    device.io.msg_complete >> pcie.io.msg_complete
-    device.io.msg_queues_ready := pcie.io.msq_queues_ready
-    device.io.msg_info_req >> pcie.io.msg_info_req
-    device.io.msg_info_rsp << pcie.io.msg_info_rsp
-    device.io.msg_read_req >> pcie.io.msg_read_req
-    device.io.msg_read_rsp << pcie.io.msg_read_rsp
-    device.io.msg_write >> pcie.io.msg_write
+    device.io.complete_cmd >> pcie.io.vio_complete_cmd
+    device.io.queue_ready := pcie.io.vio_queue_ready
+    device.io.message_req >> pcie.io.vio_message_req
+    device.io.message_rsp << pcie.io.vio_message_rsp
+    device.io.read_req >> pcie.io.vio_read_req
+    device.io.read_rsp << pcie.io.vio_read_rsp
+    device.io.write_cmd >> pcie.io.vio_write_cmd
 
     pcie.io.slot_clk <> io.slot_clk
     pcie.io.slot_rst_n <> io.slot_rst_n

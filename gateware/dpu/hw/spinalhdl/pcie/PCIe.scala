@@ -67,19 +67,19 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
     val control = in port PCIeControl()
     val commands = in port PCIeCommands()
 
-    val msq_queues_ready = out port Bits(s.numQueues bits)
-    val msg_complete = slave Stream (MessageCompleteReq(s))
+    val vio_queue_ready = out port Bits(s.numQueues bits)
+    val vio_complete_cmd = slave Stream (MessageCompleteCmd(s))
 
     // Channel to read message data
-    val msg_read_req = slave Stream (MessageReadReq(s))
-    val msg_read_rsp = master Stream (Fragment(Bits(128 bits)))
+    val vio_read_req = slave Stream (MessageReadReq(s))
+    val vio_read_rsp = master Stream (Fragment(Bits(128 bits)))
 
     // Channel to write message data
-    val msg_write = slave Stream(Fragment(MessageWriteReq(s)))
+    val vio_write_cmd = slave Stream(Fragment(MessageWriteCmd(s)))
 
     // Channel to resolve queue numbers to message info
-    val msg_info_req = slave Flow(UInt(s.queueBits))
-    val msg_info_rsp = master Stream(MessageInfo(s))
+    val vio_message_req = slave Flow (UInt(s.queueBits))
+    val vio_message_rsp = master Stream (MessageInfo(s))
   }
 
   val cdPcie = ClockDomain.internal("pcie")
@@ -192,8 +192,8 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
     bar.io.oprom_enable := BufferCC.withTag(oprom_enable)
 
     val queues = VirtioQueues(s)
-    queues.io.req >-> rqBus
-    queues.io.rsp <-< rcBus
+    queues.io.tlp_rq >-> rqBus
+    queues.io.tlp_rc <-< rcBus
 
     val config = VirtioConfig(s)
     config.io.queue_info_req << queues.io.queue_info_req
@@ -226,7 +226,7 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
     }
 
     val msix = VirtioMsiX(s)
-    msix.io.req >> queues.io.msix_req
+    msix.io.req >> queues.io.msix_tlp_rq
     msix.io.trigger << queues.io.msix_trigger
 
     WishboneDecoder(bar.io.bus, List(
@@ -234,13 +234,13 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
       (msix.io.bus, MaskMapping(0x00400, 0x00e00)),
     ))
 
-    queues.io.message_read_req << io.msg_read_req
-    queues.io.message_read_rsp >> io.msg_read_rsp
-    queues.io.message_write << io.msg_write
-    queues.io.info_req << io.msg_info_req
-    queues.io.info_rsp >> io.msg_info_rsp
-    io.msq_queues_ready := queues.io.queue_ready
-    queues.io.queue_complete << io.msg_complete
+    queues.io.read_req << io.vio_read_req
+    queues.io.read_rsp >> io.vio_read_rsp
+    queues.io.write_cmd << io.vio_write_cmd
+    queues.io.message_req << io.vio_message_req
+    queues.io.message_rsp >> io.vio_message_rsp
+    io.vio_queue_ready := queues.io.queue_ready
+    queues.io.complete_cmd << io.vio_complete_cmd
   })
 
   // Connect status

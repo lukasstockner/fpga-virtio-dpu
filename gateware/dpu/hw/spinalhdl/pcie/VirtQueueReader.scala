@@ -45,12 +45,14 @@ case class InflightReadInfo[T <: Data](tagType: HardType[T], s: Settings) extend
 
 case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) extends Component {
   val io = new Bundle {
-    val req = master Stream (Fragment(TLP(TLP_RQ_User())))
-    val rsp = slave Stream (Fragment(TLP(TLP_RC_User())))
+    val tlp_rq = master Stream (Fragment(TLP(TLP_RQ_User())))
+    val tlp_rc = slave Stream (Fragment(TLP(TLP_RC_User())))
 
+    // Channel to request a DMA data fetch into a buffer
     val fetch_req = slave Stream (IovecFetchReq(tagType, s))
     val fetch_rsp = master Flow (tagType)
 
+    // Channel to read data from a buffer
     val read_req = slave Stream (MessageReadReq(s))
     val read_rsp = master Stream (Fragment(Bits(128 bits)))
 
@@ -58,14 +60,14 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
     val next_slot = master Stream(UInt(s.readSlotBits))
 
     // Channel to receive commands to mark a slot as free
-    val free_cmds = slave Flow (UInt(s.readSlotBits))
+    val free_cmd = slave Flow (UInt(s.readSlotBits))
 
     val err = out port UInt(8 bits)
   }
 
   io.err := U(0)
-  io.req.setIdle()
-  io.rsp.setBlocked()
+  io.tlp_rq.setIdle()
+  io.tlp_rc.setBlocked()
   io.fetch_rsp.setIdle()
 
   // Queue for DMA iovec read requests.
@@ -86,8 +88,8 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
     reassemblyUsed(nextSlot) := True
   }
 
-  when (io.free_cmds.fire) {
-    reassemblyUsed(io.free_cmds.payload) := False
+  when (io.free_cmd.fire) {
+    reassemblyUsed(io.free_cmd.payload) := False
   }
 
   val reading = Reg(Bool) init False
@@ -194,12 +196,12 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
       desc.attrs.relaxedOrdering := True
       desc.forceECRC := False
 
-      io.req.valid := True
-      io.req.payload.last := True
-      io.req.payload.fragment.data := desc.asBits
-      io.req.payload.fragment.keep_dw := B"4'b1111"
+      io.tlp_rq.valid := True
+      io.tlp_rq.payload.last := True
+      io.tlp_rq.payload.fragment.data := desc.asBits
+      io.tlp_rq.payload.fragment.keep_dw := B"4'b1111"
       // Build first and last DW byte masks.
-      io.req.payload.fragment.user.first_be := readLength.mux(
+      io.tlp_rq.payload.fragment.user.first_be := readLength.mux(
           0 -> B"4'b0000",
           1 -> B"4'b0001",
           2 -> B"4'b0011",
@@ -207,7 +209,7 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
           default -> B"4'b1111"
         ) |<< prefixLen
       when (busLen > U(4)) {
-        io.req.payload.fragment.user.last_be := busLen(1 downto 0).mux(
+        io.tlp_rq.payload.fragment.user.last_be := busLen(1 downto 0).mux(
             0 -> B"4'b1111", // Read end is aligned
             1 -> B"4'b0001",
             2 -> B"4'b0011",
@@ -215,10 +217,10 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
           )
       } otherwise {
         // Single-DW read
-        io.req.payload.fragment.user.last_be := B"4'b0000"
+        io.tlp_rq.payload.fragment.user.last_be := B"4'b0000"
       }
 
-      when (io.req.fire) {
+      when (io.tlp_rq.fire) {
         // Use up an inflight read tag
         availableReadTagQueue.io.pop.ready := True
         // Remember info
@@ -333,7 +335,7 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
     writePosReg := nextWritePos
 
     val desc = PcieRCDescriptor()
-    desc.assignFromBits(io.rsp.payload.fragment.data(95 downto 0))
+    desc.assignFromBits(io.tlp_rc.payload.fragment.data(95 downto 0))
 
     val readTagReg = Reg(UInt(s.concurrentReadBits))
     val readTag = CombInit(readTagReg)
@@ -360,7 +362,7 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
     // Entry point state: Wait for an iovec in the queue.
     val idle = new State {
       whenIsActive {
-        when (io.rsp.valid) {
+        when (io.tlp_rc.valid) {
           // TODO: Assert tag(4)
           readTagReg := desc.tag(3 downto 0).resized
           readTag := desc.tag(3 downto 0).resized
@@ -378,10 +380,10 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
     // Each request might generate multiple completions, so we might come back here a few times before returning to sendRequest.
     val recvCompletion: State = new State {
       whenIsActive {
-        io.rsp.ready := True
-        when (io.rsp.fire) {
+        io.tlp_rc.ready := True
+        when (io.tlp_rc.fire) {
           val desc = PcieRCDescriptor()
-          desc.assignFromBits(io.rsp.payload.fragment.data(95 downto 0))
+          desc.assignFromBits(io.tlp_rc.payload.fragment.data(95 downto 0))
 
           lastCompletion := desc.requestCompleted
 
@@ -389,7 +391,7 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
           // We can't just use `desc.byteCount` because the read might be for e.g.
           // an address 2 bytes before an RCB, so we'd get 2 bytes followed by the rest
           // in another completion.
-          val mask = io.rsp.payload.fragment.user.byte_en(15 downto 12)
+          val mask = io.tlp_rc.payload.fragment.user.byte_en(15 downto 12)
           val dataLen = CountOne(mask)
 
           when (doLoadInfo) {
@@ -402,10 +404,10 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
           // This might contain padding bytes if the read was non-aligned, so account for those.
           val prefixLen = CountTrailingZeroes(mask)
           writeLen := dataLen.resize(5 bits)
-          writeData(31 downto 0) := io.rsp.payload.fragment.data(127 downto 96) |>> (prefixLen << 3)
+          writeData(31 downto 0) := io.tlp_rc.payload.fragment.data(127 downto 96) |>> (prefixLen << 3)
           writeEnable := True
 
-          when (io.rsp.payload.last) {
+          when (io.tlp_rc.payload.last) {
             // There's no more fragments, the one DW is all data we get for this completion.
             goto(done)
           } otherwise {
@@ -420,18 +422,18 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
     val recvData = new State {
       // Receive data section of completion TLP
       whenIsActive {
-        io.rsp.ready := True
-        when (io.rsp.fire) {
+        io.tlp_rc.ready := True
+        when (io.tlp_rc.fire) {
           // Determine length
-          val mask = io.rsp.payload.fragment.user.byte_en(15 downto 0)
+          val mask = io.tlp_rc.payload.fragment.user.byte_en(15 downto 0)
           val dataLen = U(16) - CountLeadingZeroes(mask)
 
           // Write to our buffer
           writeLen := dataLen
-          writeData := io.rsp.payload.fragment.data
+          writeData := io.tlp_rc.payload.fragment.data
           writeEnable := True
 
-          when (io.rsp.payload.last) {
+          when (io.tlp_rc.payload.last) {
             // This was the last completion.
             goto(done)
           } otherwise {
@@ -471,7 +473,7 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
         // if it belongs to the same request. Otherwise we need a cycle
         // for the memory.
         val nextTag = desc.tag(6 downto 0).resized
-        when (io.rsp.valid && nextTag === readTagReg) {
+        when (io.tlp_rc.valid && nextTag === readTagReg) {
           // TODO: Assert tag(7)
           doLoadInfo := False
           goto(recvCompletion)

@@ -18,44 +18,6 @@ case class VirtioQueueInfo() extends Bundle {
   val func = UInt(8 bits)
 }
 
-case class QueueQueryMultiplex[Q <: Data, R <: Data](reqType: HardType[Q], rspType: HardType[R], count: Int) extends Component {
-  val io = new Bundle {
-    val req = master Stream reqType
-    val rsp = slave Flow rspType
-    val reqs = Vec.fill(count)(slave Stream reqType)
-    val rsps = Vec.fill(count)(master Flow rspType)
-  }
-  io.req.setIdle()
-
-  val inFlight = Reg(Bool) init False
-  val source = Reg(UInt(BigInt(count - 1).bitLength bits))
-  val blocked = inFlight && !io.rsp.valid
-  for ((rsp, i) <- io.rsps.zipWithIndex) {
-    rsp.valid := io.rsp.valid && source === U(i)
-    rsp.payload := io.rsp.payload
-  }
-  inFlight.clearWhen(io.rsp.fire)
-
-  var ready = io.req.ready && !blocked
-  for ((req, i) <- io.reqs.zipWithIndex) {
-    req.ready := ready
-    when (req.fire) {
-      source := U(i)
-      io.req.payload := req.payload
-      io.req.valid := True
-    }
-    ready = ready && !req.fire
-  }
-  inFlight.setWhen(io.req.fire)
-
-  def connect(inputs: Seq[(Stream[Q], Flow[R])]) = {
-    for (((req, rsp), i) <- inputs.zipWithIndex) {
-      io.reqs(i) << req
-      io.rsps(i) >> rsp
-    }
-  }
-}
-
 case class VirtioFunctionConfig(s: Settings) extends Bundle {
   val device_features = Vec(
     // VIRTIO_NET_F_MTU(3)
@@ -127,7 +89,7 @@ case class VirtioConfig(s: Settings) extends Component {
     val bus = slave(new Wishbone(WishboneConfig(20, 32, selWidth = 4)))
 
     val queue_info_req = slave Stream (UInt(s.queueBits))
-    val queue_info_rsp = master Flow (VirtioQueueInfo())
+    val queue_info_rsp = master Stream (VirtioQueueInfo())
 
     val queue_kick = master Flow(UInt(s.queueBits))
 
@@ -178,20 +140,25 @@ case class VirtioConfig(s: Settings) extends Component {
 
   // Provide queue info to other modules.
   val queue_info_channel = new Area {
-    // Response is delayed by 1 cycle due to synchronous memory read.
-    io.queue_info_rsp.valid := RegNext(io.queue_info_req.valid)
-    io.queue_info_req.ready := True
+    val queueReg = Reg(UInt(s.queueBits))
+    val queue = CombInit(queueReg)
+    val info = queue_infos.readSync(queue)
 
-    val req_queue = io.queue_info_req.payload
-    val req_queue_info = queue_infos.readSync(req_queue)
+    val inFlight = Reg(Bool) init False clearWhen(io.queue_info_rsp.fire) setWhen(io.queue_info_req.fire)
+    io.queue_info_req.ready := !inFlight || io.queue_info_rsp.fire // Shortcut if we're responding this cycle
+    when (io.queue_info_req.fire) {
+      queue := io.queue_info_req.payload
+      queueReg := io.queue_info_req.payload
+    }
 
-    io.queue_info_rsp.payload.enabled := RegNext(queue_enable(req_queue))
-    io.queue_info_rsp.payload.size := req_queue_info.size
-    io.queue_info_rsp.payload.msix_vector := req_queue_info.msix_vector
-    io.queue_info_rsp.payload.desc := req_queue_info.desc
-    io.queue_info_rsp.payload.driver := req_queue_info.driver
-    io.queue_info_rsp.payload.device := req_queue_info.device
-    io.queue_info_rsp.payload.func := RegNext(queue_function(req_queue).resize(8 bits))
+    io.queue_info_rsp.valid := inFlight
+    io.queue_info_rsp.payload.enabled := queue_enable(queueReg)
+    io.queue_info_rsp.payload.size := info.size
+    io.queue_info_rsp.payload.msix_vector := info.msix_vector
+    io.queue_info_rsp.payload.desc := info.desc
+    io.queue_info_rsp.payload.driver := info.driver
+    io.queue_info_rsp.payload.device := info.device
+    io.queue_info_rsp.payload.func := queue_function(queueReg).resize(8 bits)
   }
 
   val queue_info_port = new Area {

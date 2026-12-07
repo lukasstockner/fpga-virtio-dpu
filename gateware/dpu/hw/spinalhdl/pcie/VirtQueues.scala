@@ -1,5 +1,6 @@
 package spinalhdl.pcie
 
+import spinalhdl._
 import spinalhdl.ip._
 
 import spinal.core._
@@ -21,48 +22,39 @@ case class PackedDescriptor() extends Bundle {
   val flag_used = Bool()
 }
 
-// TODO: Generalize
 case class DemultiplexTLP() extends Component {
   val io = new Bundle {
     val joined = slave Stream (Fragment(TLP(TLP_RC_User())))
-    val a = master Stream (Fragment(TLP(TLP_RC_User())))
-    val b = master Stream (Fragment(TLP(TLP_RC_User())))
-    val c = master Stream (Fragment(TLP(TLP_RC_User())))
-    val d = master Stream (Fragment(TLP(TLP_RC_User())))
+    val poller = master Stream (Fragment(TLP(TLP_RC_User())))
+    val reader = master Stream (Fragment(TLP(TLP_RC_User())))
   }
 
-  val active = Reg(Bool) init False
+  // Remember transaction tag for the entire TLP
   val tagReg = Reg(UInt(8 bits))
   val tag = CombInit(tagReg)
-  when (active && io.joined.lastFire) {
-    active := False
-  }
   when (io.joined.isFirst) {
-    active := !io.joined.isLast
     val desc = PcieRCDescriptor()
     desc.assignFromBits(io.joined.payload.fragment.data(95 downto 0))
     tagReg := desc.tag
     tag := desc.tag
   }
-  io.joined.ready := tag.mux(
-    U(1) -> (io.a.ready),
-    //U(2) -> (io.b.ready),
-    U(3) -> (io.c.ready),
-    U(4) -> (io.d.ready),
-    default -> io.b.ready,
-  )
-  io.a.valid := io.joined.valid & (tag === U(1))
-  io.b.valid := io.joined.valid & (tag(4))
-  io.c.valid := io.joined.valid & (tag === U(3))
+
+  // Tag 1 is used by the poller
+  val isPoller = tag === U(1)
+  // Tag 2 is unused
+  // Tag 3 is used by the completer
   // Tag 4 is used by MSI-X
-  io.d.valid := io.joined.valid & (tag === U(5))
-  io.a.payload := io.joined.payload
-  io.b.payload := io.joined.payload
-  io.c.payload := io.joined.payload
-  io.d.payload := io.joined.payload
+  // Tag 5 is used by the writer
+  // Tag 16-31 are used by the reader
+  val isReader = tag(4)
+
+  val active = List(tag === U(1), tag(4))
+  val demuxed = StreamDemuxOh(io.joined, List(isPoller, isReader))
+  io.poller << demuxed(0)
+  io.reader << demuxed(1)
 }
 
-case class MessageCompleteReq(s: Settings) extends Bundle {
+case class MessageCompleteCmd(s: Settings) extends Bundle {
   // Which queue the completion belongs to.
   val queue = UInt(s.queueBits)
   // How many descriptors this message used.
@@ -78,8 +70,8 @@ case class MessageCompleteReq(s: Settings) extends Bundle {
   // Slot index for the VirtioQueueReader
   val readSlot = UInt(s.readSlotBits)
 
-  def toCompleter() : CompleteReq = {
-    val req = CompleteReq(s)
+  def toCompleter() : CompleteCmd = {
+    val req = CompleteCmd(s)
     req.queue := this.queue
     req.numDesc := this.numDesc
     req.length := this.length
@@ -98,37 +90,46 @@ case class MessageCompleteReq(s: Settings) extends Bundle {
 
 case class VirtioQueues(s: Settings) extends Component {
   val io = new Bundle {
-    val queue_info_req = master Stream (UInt(s.queueBits))
-    val queue_info_rsp = slave Flow (VirtioQueueInfo())
+    // PCIe TLP channels
+    val tlp_rq = master Stream (Fragment(TLP(TLP_RQ_User())))
+    val tlp_rc = slave Stream (Fragment(TLP(TLP_RC_User())))
 
-    val req = master Stream (Fragment(TLP(TLP_RQ_User())))
-    val rsp = slave Stream (Fragment(TLP(TLP_RC_User())))
+    val pollerErr = out port UInt(8 bits)
+    val readerErr = out port UInt(8 bits)
+
+    ///// Interface to config block /////
+
+    // Channel to get the info of the given queue
+    val queue_info_req = master Stream (UInt(s.queueBits))
+    val queue_info_rsp = slave Stream (VirtioQueueInfo())
 
     // RQs issued by the MSI-X block.
-    val msix_req = slave Stream (Fragment(TLP(TLP_RQ_User())))
+    val msix_tlp_rq = slave Stream (Fragment(TLP(TLP_RQ_User())))
+    // Channel to trigger an MSI-X interrupt.
     val msix_trigger = master Flow(MsiXTrigger(s))
 
     // Signal to process the VQ with the given ID
     val queue_kick = slave Flow(UInt(s.queueBits))
     val queue_reset = slave Stream (UInt(s.queueBits))
 
+    ///// Interface to Device implementation /////
+
     // Indication that a VQ has a message ready for processing
     val queue_ready = out Bits(s.numQueues bits)
-    val queue_complete = slave Stream (MessageCompleteReq(s))
+
+    // Channel to get the next message on the given queue
+    val message_req = slave Flow(UInt(s.queueBits))
+    val message_rsp = master Stream(MessageInfo(s))
 
     // Channel to read message data
-    val message_read_req = slave Stream (MessageReadReq(s))
-    val message_read_rsp = master Stream (Fragment(Bits(128 bits)))
+    val read_req = slave Stream (MessageReadReq(s))
+    val read_rsp = master Stream (Fragment(Bits(128 bits)))
 
     // Channel to write message data
-    val message_write = slave Stream(Fragment(MessageWriteReq(s)))
+    val write_cmd = slave Stream(Fragment(MessageWriteCmd(s)))
 
-    // Channel to resolve queue numbers to message info
-    val info_req = slave Flow(UInt(s.queueBits))
-    val info_rsp = master Stream(MessageInfo(s))
-
-    val pollerErr = out port UInt(8 bits)
-    val readerErr = out port UInt(8 bits)
+    // Channel to mark messages as complete
+    val complete_cmd = slave Stream (MessageCompleteCmd(s))
   }
 
   // FSM for polling queues, reading descriptors and filling read/write iovec buffers.
@@ -136,55 +137,53 @@ case class VirtioQueues(s: Settings) extends Component {
   poller.io.err <> io.pollerErr
   poller.io.queue_kick << io.queue_kick
   poller.io.queue_ready <> io.queue_ready
-  poller.io.free_cmds << io.queue_complete.toFlowFire.map(_.toPoller())
-  poller.io.info_req << io.info_req
-  poller.io.info_rsp >> io.info_rsp
+  poller.io.complete_cmd << io.complete_cmd.toFlowFire.map(_.toPoller())
+  poller.io.message_req << io.message_req
+  poller.io.message_rsp >> io.message_rsp
 
   // FSM for performing DMA reads to load the data in readable iovecs.
   val reader = VirtioQueueReader(poller.readTagType, s)
   reader.io.fetch_req << poller.io.fetch_req
   reader.io.fetch_rsp >> poller.io.fetch_rsp
-  reader.io.next_slot >> poller.io.next_read_slot
+  reader.io.next_slot >> poller.io.reader_next_slot
   reader.io.err <> io.readerErr
-  reader.io.read_req << io.message_read_req
-  reader.io.read_rsp >> io.message_read_rsp
-  val reader_free_cmds = io.queue_complete.toFlowFire.takeWhen(io.queue_complete.payload.hasReadSlot).map(_.toReader())
-  when (reader_free_cmds.valid) {
-    reader.io.free_cmds.valid := True
-    reader.io.free_cmds.payload := reader_free_cmds.payload
-    poller.io.read_free_cmds.ready := False
+  reader.io.read_req << io.read_req
+  reader.io.read_rsp >> io.read_rsp
+  val reader_free_cmd = io.complete_cmd.toFlowFire.takeWhen(io.complete_cmd.payload.hasReadSlot).map(_.toReader())
+  when (reader_free_cmd.valid) {
+    reader.io.free_cmd.valid := True
+    reader.io.free_cmd.payload := reader_free_cmd.payload
+    poller.io.reader_free_cmd.ready := False
   } otherwise {
-    reader.io.free_cmds.valid := poller.io.read_free_cmds.valid
-    reader.io.free_cmds.payload := poller.io.read_free_cmds.payload
-    poller.io.read_free_cmds.ready := True
+    reader.io.free_cmd.valid := poller.io.reader_free_cmd.valid
+    reader.io.free_cmd.payload := poller.io.reader_free_cmd.payload
+    poller.io.reader_free_cmd.ready := True
   }
 
   // FSM for performing DMA writes.
   val writer = VirtioQueueWriter(s)
-  writer.io.write << io.message_write
-  writer.io.iovecs << poller.io.write_iovecs
+  writer.io.write_cmd << io.write_cmd
+  writer.io.iovec_cmd << poller.io.writer_iovec_cmd
 
   // FSM for marking descriptors as used.
   val completer = VirtioQueueCompleter(s)
-  completer.io.cmds << io.queue_complete.map(_.toCompleter())
+  completer.io.cmd << io.complete_cmd.map(_.toCompleter())
   completer.io.msix_trigger >> io.msix_trigger
 
   // Multiplex queue info requests
-  val queue_info_multiplexer = QueueQueryMultiplex(UInt(s.queueBits), VirtioQueueInfo(), 2)
+  val queue_info_multiplexer = ReqRspMultiplex(UInt(s.queueBits), VirtioQueueInfo(), 2)
   queue_info_multiplexer.io.req >> io.queue_info_req
   queue_info_multiplexer.io.rsp << io.queue_info_rsp
   queue_info_multiplexer.connect(List((poller.io.queue_info_req, poller.io.queue_info_rsp), (completer.io.queue_info_req, completer.io.queue_info_rsp)))
 
   // Multiplex RQ TLPs in priority order.
-  StreamArbiterFactory.lowerFirst.fragmentLock.onArgs(io.msix_req, poller.io.req, completer.io.req, reader.io.req, writer.io.req) >> io.req
+  StreamArbiterFactory.lowerFirst.fragmentLock.onArgs(io.msix_tlp_rq, poller.io.tlp_rq, completer.io.tlp_rq, reader.io.tlp_rq, writer.io.tlp_rq) >> io.tlp_rq
 
   // Demultiplex responses by tag.
   val demux = DemultiplexTLP()
-  demux.io.a >> poller.io.rsp
-  demux.io.b >> reader.io.rsp
-  demux.io.c >> completer.io.rsp
-  demux.io.d >> writer.io.rsp
-  demux.io.joined << io.rsp
+  demux.io.poller >> poller.io.tlp_rc
+  demux.io.reader >> reader.io.tlp_rc
+  demux.io.joined << io.tlp_rc
 
   // Reset FSM
   val reset_fsm = new StateMachine {

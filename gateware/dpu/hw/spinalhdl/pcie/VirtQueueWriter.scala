@@ -8,7 +8,7 @@ import spinal.lib.fsm.StateMachine
 import spinal.lib.fsm.State
 import spinal.lib.fsm.EntryPoint
 
-case class WriteIovecAddReq(s: Settings)
+case class WriteIovecAddCmd(s: Settings)
     extends Bundle {
   // Which queue the iovec belongs to.
   val queue = UInt(s.queueBits)
@@ -22,7 +22,7 @@ case class WriteIovecAddReq(s: Settings)
   val length = UInt(32 bits)
 }
 
-case class MessageWriteReq(s: Settings) extends Bundle {
+case class MessageWriteCmd(s: Settings) extends Bundle {
   // Which queue to write to.
   val queue = UInt(s.queueBits)
   // Which function the queue belongs to.
@@ -39,52 +39,53 @@ case class MessageWriteReq(s: Settings) extends Bundle {
 
 case class VirtioQueueWriter(s: Settings) extends Component {
   val io = new Bundle {
-    val req = master Stream (Fragment(TLP(TLP_RQ_User())))
-    val rsp = slave Stream (Fragment(TLP(TLP_RC_User())))
+    val tlp_rq = master Stream (Fragment(TLP(TLP_RQ_User())))
 
     // Stream of write commands.
     // Sender must place all fields on the bus, raise valid, and then hold both steady until ready is asserted.
     // The sender MUST NOT deassert valid throughout the transfer, and must send the full expected amount.
-    val write = slave Stream (Fragment(MessageWriteReq(s)))
+    val write_cmd = slave Stream (Fragment(MessageWriteCmd(s)))
 
     // Channel for submitting iovec info.
-    val iovecs = slave Flow (WriteIovecAddReq(s))
+    val iovec_cmd = slave Flow (WriteIovecAddCmd(s))
 
     val err = out port UInt(8 bits)
   }
 
   io.err := U(0)
-  io.req.setIdle()
-  io.rsp.setBlocked()
-  io.write.setBlocked()
+  io.tlp_rq.setIdle()
+  io.write_cmd.setBlocked()
 
   // Holds available write iovecs for each slot.
   val iovec_addr_mem = Mem(UInt(64 bits), s.descriptorsPerMessage * s.messageSlotCount * s.numQueues)
   val iovec_length_mem = Mem(UInt(32 bits), s.descriptorsPerMessage * s.messageSlotCount * s.numQueues)
 
-  val pushIndex = (io.iovecs.payload.queue ## io.iovecs.payload.slot ## io.iovecs.payload.index).asUInt
-  iovec_addr_mem.write(pushIndex, io.iovecs.payload.addr, io.iovecs.valid)
-  iovec_length_mem.write(pushIndex, io.iovecs.payload.length, io.iovecs.valid)
+  // Handle iovec push commands
+  val iovecs = new Area {
+    val idx = (io.iovec_cmd.payload.queue ## io.iovec_cmd.payload.slot ## io.iovec_cmd.payload.index).asUInt
+    iovec_addr_mem.write(idx, io.iovec_cmd.payload.addr, io.iovec_cmd.valid)
+    iovec_length_mem.write(idx, io.iovec_cmd.payload.length, io.iovec_cmd.valid)
+  }
 
   val fsm = new StateMachine {
-    // Which queue to write to.
-    val writeQueue = Reg(UInt(s.queueBits))
-    // Which slot to write to.
-    val writeSlot = Reg(UInt(s.messageSlotBits))
     // Function that the queue belongs to.
     val writeFunc = Reg(UInt(8 bits))
+    // Which queue to write to.
+    val writeQueueReg = Reg(UInt(s.queueBits))
+    // Which slot to write to.
+    val writeSlotReg = Reg(UInt(s.messageSlotBits))
     // Which of the iovecs of that message to write to.
-    val writeVec = Reg(UInt(io.iovecs.payload.index.getBitsWidth bits))
+    val writeVecReg = Reg(UInt(s.descriptorBits))
     // Position to write to, relative to the start of `writeVec`.
     // Gets advanced as we write.
     val writePos = Reg(UInt(32 bits))
     // Amount of data to write. Gets reduced as we write.
     val writeLength = Reg(UInt(32 bits))
 
-    val nextWriteQueue = CombInit(writeQueue)
-    val nextWriteSlot = CombInit(writeSlot)
-    val nextWriteVec = CombInit(writeVec)
-    val iovecIndex = (nextWriteQueue ## nextWriteSlot ## nextWriteVec).asUInt
+    val writeQueue = CombInit(writeQueueReg)
+    val writeSlot = CombInit(writeSlotReg)
+    val writeVec = CombInit(writeVecReg)
+    val iovecIndex = (writeQueue ## writeSlot ## writeVec).asUInt
     val iovecAddr = iovec_addr_mem.readSync(iovecIndex)
     val iovecLength = iovec_length_mem.readSync(iovecIndex)
 
@@ -102,17 +103,19 @@ case class VirtioQueueWriter(s: Settings) extends Component {
 
     val idle = new State with EntryPoint {
       whenIsActive {
-        when(io.write.valid) {
+        when(io.write_cmd.valid) {
+          writeQueueReg := io.write_cmd.payload.queue
+          writeSlotReg := io.write_cmd.payload.slot
+          writeVecReg := 0
+          writePos := io.write_cmd.payload.pos
+          writeLength := io.write_cmd.payload.length
+          writeFunc := io.write_cmd.payload.func
+
           // We need to get the data by next cycle, so take a shortcut.
-          nextWriteQueue := io.write.payload.queue
-          nextWriteSlot := io.write.payload.slot
-          nextWriteVec := 0
-          writeQueue := io.write.payload.queue
-          writeSlot := io.write.payload.slot
+          writeQueue := io.write_cmd.payload.queue
+          writeSlot := io.write_cmd.payload.slot
           writeVec := 0
-          writePos := io.write.payload.pos
-          writeLength := io.write.payload.length
-          writeFunc := io.write.payload.func
+
           pendingData.assignDontCare()
           pendingSize := U(0)
           goto(seekIovec)
@@ -137,8 +140,8 @@ case class VirtioQueueWriter(s: Settings) extends Component {
         } otherwise {
           // Seek to the next iovec.
           writePos := writePos - iovecLength
-          writeVec := writeVec + 1
-          nextWriteVec := writeVec + 1
+          writeVecReg := writeVecReg + 1
+          writeVec := writeVecReg + 1
         }
       }
     }
@@ -176,12 +179,12 @@ case class VirtioQueueWriter(s: Settings) extends Component {
         desc.attrs.relaxedOrdering := True
         desc.forceECRC := False
 
-        io.req.valid := True
-        io.req.payload.last := False
-        io.req.payload.fragment.data := desc.asBits
-        io.req.payload.fragment.keep_dw := B"4'b1111"
+        io.tlp_rq.valid := True
+        io.tlp_rq.payload.last := False
+        io.tlp_rq.payload.fragment.data := desc.asBits
+        io.tlp_rq.payload.fragment.keep_dw := B"4'b1111"
         // Build first and last DW byte masks.
-        io.req.payload.fragment.user.first_be := tlpLength.mux(
+        io.tlp_rq.payload.fragment.user.first_be := tlpLength.mux(
             0 -> B"4'b0000",
             1 -> B"4'b0001",
             2 -> B"4'b0011",
@@ -189,7 +192,7 @@ case class VirtioQueueWriter(s: Settings) extends Component {
             default -> B"4'b1111"
           ) |<< prefixLen
         when(busLen > U(4)) {
-          io.req.payload.fragment.user.last_be := busLen(1 downto 0).mux(
+          io.tlp_rq.payload.fragment.user.last_be := busLen(1 downto 0).mux(
               0 -> B"4'b1111", // Write end is aligned
               1 -> B"4'b0001",
               2 -> B"4'b0011",
@@ -197,10 +200,10 @@ case class VirtioQueueWriter(s: Settings) extends Component {
             )
         } otherwise {
           // Single-DW write
-          io.req.payload.fragment.user.last_be := B"4'b0000"
+          io.tlp_rq.payload.fragment.user.last_be := B"4'b0000"
         }
 
-        when(io.req.fire) {
+        when(io.tlp_rq.fire) {
           writePos := writePos + tlpLength
           writeLength := writeLength - tlpLength
           goto(sendData)
@@ -210,32 +213,32 @@ case class VirtioQueueWriter(s: Settings) extends Component {
 
     val sendData: State = new State {
       whenIsActive {
-        io.req.valid := True
+        io.tlp_rq.valid := True
         val usedData = Bool()
         val nextPendingData = Bits(128 bits)
         val nextPendingSize = UInt(4 bits)
         val busLen = tlpLength + prefixLength
         when (busLen > U(16)) {
           // We'll be sending another fragment after this.
-          io.req.payload.last := False
-          io.req.payload.fragment.keep_dw(0) := True
-          io.req.payload.fragment.keep_dw(1) := True
-          io.req.payload.fragment.keep_dw(2) := True
-          io.req.payload.fragment.keep_dw(3) := True
+          io.tlp_rq.payload.last := False
+          io.tlp_rq.payload.fragment.keep_dw(0) := True
+          io.tlp_rq.payload.fragment.keep_dw(1) := True
+          io.tlp_rq.payload.fragment.keep_dw(2) := True
+          io.tlp_rq.payload.fragment.keep_dw(3) := True
         } otherwise {
           // This is the last fragment.
-          io.req.payload.last := True
-          io.req.payload.fragment.keep_dw(0) := True
-          io.req.payload.fragment.keep_dw(1) := busLen > U(4)
-          io.req.payload.fragment.keep_dw(2) := busLen > U(8)
-          io.req.payload.fragment.keep_dw(3) := busLen > U(12)
+          io.tlp_rq.payload.last := True
+          io.tlp_rq.payload.fragment.keep_dw(0) := True
+          io.tlp_rq.payload.fragment.keep_dw(1) := busLen > U(4)
+          io.tlp_rq.payload.fragment.keep_dw(2) := busLen > U(8)
+          io.tlp_rq.payload.fragment.keep_dw(3) := busLen > U(12)
         }
 
         val dataLength = tlpLength.min(U(16) - prefixLength) // Amount of data to send in this fragment
         when (dataLength <= pendingSize) {
           // We have enough pending data for this fragment, so use it and keep what remains (if any).
           usedData := False
-          io.req.payload.fragment.data := pendingData |<< (prefixLength << 3)
+          io.tlp_rq.payload.fragment.data := pendingData |<< (prefixLength << 3)
           nextPendingData := pendingData |>> (dataLength << 3)
           nextPendingSize := pendingSize - dataLength.resize(4 bits)
         } otherwise {
@@ -247,19 +250,19 @@ case class VirtioQueueWriter(s: Settings) extends Component {
           // We're getting 16 bytes, so we'll have (16 - (dataLength - pendingSize)) left over.
           val keepSize = (U(16) - (dataLength - pendingSize)).resize(4 bits)
           // Move data to be sent up, and data to be saved down
-          val rotated = io.write.payload.data.rotateLeft(pendingSize << 3)
+          val rotated = io.write_cmd.payload.data.rotateLeft(pendingSize << 3)
           // Mask that selects the data to be sent
           val mask = B"128'xffffffffffffffffffffffffffffffff" |<< (pendingSize << 3)
           // Combine new data to be sent with pending data, and add padding if needed
           val toSend = (rotated & mask) | (pendingData & ~mask)
-          io.req.payload.fragment.data := toSend |<< (prefixLength << 3)
+          io.tlp_rq.payload.fragment.data := toSend |<< (prefixLength << 3)
           // Store next pending data (could set the part we just sent to dontCare, but meh)
-          nextPendingData := io.write.payload.data.rotateLeft(keepSize << 3)
+          nextPendingData := io.write_cmd.payload.data.rotateLeft(keepSize << 3)
           nextPendingSize := keepSize
         }
 
-        when(io.req.fire) {
-          io.write.ready := usedData
+        when(io.tlp_rq.fire) {
+          io.write_cmd.ready := usedData
           pendingData := nextPendingData
           pendingSize := nextPendingSize
           tlpLength := tlpLength - dataLength

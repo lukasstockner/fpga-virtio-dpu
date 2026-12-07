@@ -48,8 +48,8 @@ case class MessageInfo(s: Settings) extends Bundle {
   // Which buffer ID the first descriptor had
   val id = UInt(16 bits)
 
-  def toCompletion(queue: UInt, writeLength: UInt) : MessageCompleteReq = {
-    val req = MessageCompleteReq(s)
+  def toCompletion(queue: UInt, writeLength: UInt) : MessageCompleteCmd = {
+    val req = MessageCompleteCmd(s)
     req.queue := queue
     req.numDesc := this.numDesc
     req.length := writeLength
@@ -64,12 +64,12 @@ case class MessageInfo(s: Settings) extends Bundle {
 case class VirtioQueuePoller(s: Settings) extends Component {
   val readTagType = ReadTag(s)
   val io = new Bundle {
-    val req = master Stream (Fragment(TLP(TLP_RQ_User())))
-    val rsp = slave Stream (Fragment(TLP(TLP_RC_User())))
+    val tlp_rq = master Stream (Fragment(TLP(TLP_RQ_User())))
+    val tlp_rc = slave Stream (Fragment(TLP(TLP_RC_User())))
 
     // Channel to request info about a particular queue
     val queue_info_req = master Stream (UInt(s.queueBits))
-    val queue_info_rsp = slave Flow (VirtioQueueInfo())
+    val queue_info_rsp = slave Stream (VirtioQueueInfo())
     // Signal to process the VQ with the given ID
     val queue_kick = slave Flow(UInt(s.queueBits))
 
@@ -77,36 +77,39 @@ case class VirtioQueuePoller(s: Settings) extends Component {
     val queue_ready = out Bits(s.numQueues bits)
 
     val queue_reset = slave Stream (UInt(s.queueBits))
-    // Used by the queue reset mechanism to free associated read buffers
-    val read_free_cmds = master Stream (UInt(s.readSlotBits))
 
     // Channel to issue iovec read commands and receive completion info
     val fetch_req = master Stream (IovecFetchReq(readTagType, s))
     val fetch_rsp = slave Flow (readTagType)
 
     // Channel that provides the next free read buffer slot
-    val next_read_slot = slave Stream(UInt(s.readSlotBits))
+    val reader_next_slot = slave Stream(UInt(s.readSlotBits))
+    // Used by the queue reset mechanism to free associated read buffers
+    val reader_free_cmd = master Stream (UInt(s.readSlotBits))
 
-    // Channel to send write iovec info the Writer.
-    val write_iovecs = master Flow (WriteIovecAddReq(s))
+    // Channel to send write iovec info to the writer.
+    val writer_iovec_cmd = master Flow (WriteIovecAddCmd(s))
 
-    // Channel to issue commands to mark a slot as free
-    val free_cmds = slave Flow (UInt(s.queueBits))
+    // Channel to mark messages as complete
+    val complete_cmd = slave Flow (UInt(s.queueBits))
 
-    // Channel to resolve queue numbers to message info
-    val info_req = slave Flow(UInt(s.queueBits))
-    val info_rsp = master Stream(MessageInfo(s))
+    // Channel to get the next message on the given queue
+    val message_req = slave Flow(UInt(s.queueBits))
+    val message_rsp = master Stream(MessageInfo(s))
 
     val err = out port UInt(8 bits)
   }
 
   io.err := U(0)
 
+  io.tlp_rq.setIdle()
+  io.tlp_rc.setBlocked()
   io.queue_info_req.setIdle()
+  io.queue_info_rsp.setBlocked()
   io.fetch_req.setIdle()
-  io.next_read_slot.setBlocked()
-  io.write_iovecs.setIdle()
-  io.read_free_cmds.setIdle()
+  io.reader_next_slot.setBlocked()
+  io.writer_iovec_cmd.setIdle()
+  io.reader_free_cmd.setIdle()
   io.queue_reset.setBlocked()
 
   // Tracks whether we need to poll this queue.
@@ -169,9 +172,9 @@ case class VirtioQueuePoller(s: Settings) extends Component {
   val queueProcessingMessage = Reg(Bits(s.numQueues bits)) init 0
 
   // Handle info requests
-  val info = new Area {
-    val active = io.info_req.valid
-    val reqQueue = io.info_req.payload
+  val messageInfo = new Area {
+    val active = io.message_req.valid
+    val reqQueue = io.message_req.payload
     when (active) {
       slotsPort.cmd.valid := True
       // Resolve queue numbers to read slots
@@ -181,14 +184,14 @@ case class VirtioQueuePoller(s: Settings) extends Component {
     }
     val valid = RegNext(active)
     val rspQueue = RegNextWhen(reqQueue, active)
-    io.info_rsp.valid := valid && queueReady(rspQueue)
-    io.info_rsp.payload.messageSlot := slotReadIdx(rspQueue)
-    io.info_rsp.payload.hasReadSlot := slotsPort.rsp.hasReadSlot
-    io.info_rsp.payload.readSlot := slotsPort.rsp.readSlot
-    io.info_rsp.payload.readLen := slotsPort.rsp.readLen
-    io.info_rsp.payload.writeLen := slotsPort.rsp.writeLen
-    io.info_rsp.payload.numDesc := slotsPort.rsp.numDesc
-    io.info_rsp.payload.id := slotsPort.rsp.id
+    io.message_rsp.valid := valid && queueReady(rspQueue)
+    io.message_rsp.payload.messageSlot := slotReadIdx(rspQueue)
+    io.message_rsp.payload.hasReadSlot := slotsPort.rsp.hasReadSlot
+    io.message_rsp.payload.readSlot := slotsPort.rsp.readSlot
+    io.message_rsp.payload.readLen := slotsPort.rsp.readLen
+    io.message_rsp.payload.writeLen := slotsPort.rsp.writeLen
+    io.message_rsp.payload.numDesc := slotsPort.rsp.numDesc
+    io.message_rsp.payload.id := slotsPort.rsp.id
   }
 
   // Check if queues have a message ready for processing
@@ -199,13 +202,12 @@ case class VirtioQueuePoller(s: Settings) extends Component {
     // Otherwise, slotReadPtr might be advanced while this reads the old slot
     // and then wrongly marks the queue as ready based on it.
     // Also give priority to the info reader, since the read port is shared.
-    val active = needsCheck.orR && !io.free_cmds.fire && ~info.active
+    val active = needsCheck.orR && !io.complete_cmd.fire && ~messageInfo.active
 
     val getQueue = OHToUInt(OHMasking.first(needsCheck))
     when (active) {
       slotsPort.cmd.valid := True
       // Resolve queue numbers to read slots
-      val readySlot = slotReadIdx(io.info_req.payload)
       slotsPort.cmd.payload := (getQueue ## slotReadIdx(getQueue)).asUInt
 
       // Reset in first cycle, in case it gets concurrently set again
@@ -220,8 +222,8 @@ case class VirtioQueuePoller(s: Settings) extends Component {
   }
 
   // Handle free requests
-  when (io.free_cmds.fire) {
-    val queue = io.free_cmds.payload
+  when (io.complete_cmd.fire) {
+    val queue = io.complete_cmd.payload
     val ptr = slotReadPtr(queue)
     ptr := ptr + 1
     queueProcessingMessage(queue) := False
@@ -290,7 +292,7 @@ case class VirtioQueuePoller(s: Settings) extends Component {
     // - Whether we got a kick for the VQ
     // - Whether we have space for write descriptors
     // - Whetver we need a reassembly buffer and, if yes, whether one is available
-    val doPoll = needsPoll & ~slotsFull & (~blockedByReassembly | io.next_read_slot.valid.asBits #* s.numQueues)
+    val doPoll = needsPoll & ~slotsFull & (~blockedByReassembly | io.reader_next_slot.valid.asBits #* s.numQueues)
 
     // Holds the first DW of descriptor data from the completion TLP's first fragment.
     val descriptorStart = Reg(Bits(32 bits))
@@ -368,10 +370,10 @@ case class VirtioQueuePoller(s: Settings) extends Component {
         val queue = io.queue_reset.payload
         val slot = slotsPort.rdata
         when (slot.hasReadSlot) {
-          io.read_free_cmds.payload := slot.readSlot
-          io.read_free_cmds.valid := True
+          io.reader_free_cmd.payload := slot.readSlot
+          io.reader_free_cmd.valid := True
         }
-        when (!slot.hasReadSlot || io.read_free_cmds.fire) {
+        when (!slot.hasReadSlot || io.reader_free_cmd.fire) {
           when (slotsEmpty(queue)) {
             // Acknowledge reset as completed.
             io.queue_reset.ready := True
@@ -388,38 +390,40 @@ case class VirtioQueuePoller(s: Settings) extends Component {
     }
     val queryInfo = new State {
       whenIsActive {
-        when (io.queue_info_rsp.valid && !io.queue_info_rsp.payload.enabled) {
-          // Queue is disabled.
-          when (inChain) {
-            io.err := U(19)
-            inChain := False
-          }
-          needsPoll(pollQueue) := False
-          goto(poll)
-        } elsewhen (io.queue_info_rsp.valid) {
-          queueAddr := io.queue_info_rsp.payload.desc
-          queueSize := io.queue_info_rsp.payload.size
-          queueFunc := io.queue_info_rsp.payload.func
+        io.queue_info_rsp.ready := True
+        when (io.queue_info_rsp.fire) {
+          when (!io.queue_info_rsp.payload.enabled) {
+            // Queue is disabled.
+            when (inChain) {
+              io.err := U(19)
+              inChain := False
+            }
+            needsPoll(pollQueue) := False
+            goto(poll)
+          } otherwise {
+            queueAddr := io.queue_info_rsp.payload.desc
+            queueSize := io.queue_info_rsp.payload.size
+            queueFunc := io.queue_info_rsp.payload.func
 
-          when (!inChain) {
-            // Allocate a write slot.
-            messageSlot := slotWriteIdx(pollQueue)
-            // Initialize slot.
-            newMessage.numReadIovecs := U(0)
-            newMessage.numWriteIovecs := U(0)
-            newMessage.hasReadSlot := False
-            newMessage.readSlot.assignDontCare()
-            newMessage.numDesc := U(0)
-            newMessage.readLen := U(0)
-            newMessage.writeLen := U(0)
-            newMessage.id.assignDontCare()
-          }
+            when (!inChain) {
+              // Allocate a write slot.
+              messageSlot := slotWriteIdx(pollQueue)
+              // Initialize slot.
+              newMessage.numReadIovecs := U(0)
+              newMessage.numWriteIovecs := U(0)
+              newMessage.hasReadSlot := False
+              newMessage.readSlot.assignDontCare()
+              newMessage.numDesc := U(0)
+              newMessage.readLen := U(0)
+              newMessage.writeLen := U(0)
+              newMessage.id.assignDontCare()
+            }
 
-          goto(sendRequest)
+            goto(sendRequest)
+          }
         }
       }
     }
-    io.req.setIdle()
     // Send a DMA read request to fetch the descriptor.
     val sendRequest = new State {
       whenIsActive {
@@ -446,30 +450,29 @@ case class VirtioQueuePoller(s: Settings) extends Component {
         desc.attrs.relaxedOrdering := True
         desc.forceECRC := False
 
-        io.req.valid := True
-        io.req.payload.last := True
-        io.req.payload.fragment.data := desc.asBits
-        io.req.payload.fragment.keep_dw := B"4'b1111"
-        io.req.payload.fragment.user.first_be := B"4'b1111"
-        io.req.payload.fragment.user.last_be := B"4'b1111"
+        io.tlp_rq.valid := True
+        io.tlp_rq.payload.last := True
+        io.tlp_rq.payload.fragment.data := desc.asBits
+        io.tlp_rq.payload.fragment.keep_dw := B"4'b1111"
+        io.tlp_rq.payload.fragment.user.first_be := B"4'b1111"
+        io.tlp_rq.payload.fragment.user.last_be := B"4'b1111"
 
-        when (io.req.fire) {
+        when (io.tlp_rq.fire) {
           goto(recvCompletion)
         }
       }
     }
-    io.rsp.setBlocked()
     // Receive the DMA read completion's first fragment (header + one DW)
     val recvCompletion: State = new State {
       onExit {
         // Consume fragment on exit
-        io.rsp.ready := True
+        io.tlp_rc.ready := True
       }
       // Receive completion TLP descriptor and first DW
       whenIsActive {
-        when (io.rsp.valid) {
+        when (io.tlp_rc.valid) {
           val desc = PcieRCDescriptor()
-          desc.assignFromBits(io.rsp.payload.fragment.data(95 downto 0))
+          desc.assignFromBits(io.tlp_rc.payload.fragment.data(95 downto 0))
 
           // Sanity checks
           when (desc.lowerAddr =/= (queueAddr + (queuePtr << 4)).resized) {
@@ -496,14 +499,14 @@ case class VirtioQueuePoller(s: Settings) extends Component {
           when (desc.tag =/= U(1)) {
             io.err := U(9)
           }
-          when (io.rsp.payload.fragment.keep_dw =/= B"4'b1111") {
+          when (io.tlp_rc.payload.fragment.keep_dw =/= B"4'b1111") {
             io.err := U(10)
           }
 
           // We always request 4 DWs (one descriptor), and they're 16B-aligned,
           // so the host must respond in a single completion.
           // Therefore, we will have one DW of data here, and one in the next beat.
-          descriptorStart := io.rsp.payload.fragment.data(127 downto 96)
+          descriptorStart := io.tlp_rc.payload.fragment.data(127 downto 96)
           goto(recvData)
         }
       }
@@ -517,7 +520,7 @@ case class VirtioQueuePoller(s: Settings) extends Component {
 
       onExit {
         // Consume fragment on exit
-        io.rsp.ready := True
+        io.tlp_rc.ready := True
 
         // Advance to next descriptor, if we successfully consumed this one (instead of e.g. failing to allocate a read buffer)
         when (consumedDesc) {
@@ -548,17 +551,17 @@ case class VirtioQueuePoller(s: Settings) extends Component {
         }
       }
       whenIsActive {
-        when (io.rsp.valid) {
+        when (io.tlp_rc.valid) {
           // Sanity checks
-          when (io.rsp.payload.fragment.keep_dw =/= B"4'b0111") {
+          when (io.tlp_rc.payload.fragment.keep_dw =/= B"4'b0111") {
             io.err := U(11)
           }
-          when (!io.rsp.payload.last) {
+          when (!io.tlp_rc.payload.last) {
             io.err := U(12)
           }
 
           descriptor.assignFromBits(descriptorStart, 31, 0)
-          descriptor.assignFromBits(io.rsp.payload.fragment.data(95 downto 0), 127, 32)
+          descriptor.assignFromBits(io.tlp_rc.payload.fragment.data(95 downto 0), 127, 32)
 
           when (descriptor.flag_avail =/= wrapCounter(pollQueue) || descriptor.flag_used === wrapCounter(pollQueue)) {
             // Descriptor is not available.
@@ -583,12 +586,12 @@ case class VirtioQueuePoller(s: Settings) extends Component {
                 newMessage.numWriteIovecs := iovecPos + 1
                 newMessage.writeLen := message.writeLen + descriptor.length.resized
 
-                io.write_iovecs.payload.addr := descriptor.addr
-                io.write_iovecs.payload.length := descriptor.length
-                io.write_iovecs.payload.queue := pollQueue
-                io.write_iovecs.payload.slot := messageSlot
-                io.write_iovecs.payload.index := iovecPos.resized
-                io.write_iovecs.valid := True
+                io.writer_iovec_cmd.payload.addr := descriptor.addr
+                io.writer_iovec_cmd.payload.length := descriptor.length
+                io.writer_iovec_cmd.payload.queue := pollQueue
+                io.writer_iovec_cmd.payload.slot := messageSlot
+                io.writer_iovec_cmd.payload.index := iovecPos.resized
+                io.writer_iovec_cmd.valid := True
               }
 
               consumedDesc := True
@@ -619,22 +622,22 @@ case class VirtioQueuePoller(s: Settings) extends Component {
                   consumedDesc := True
                   goto(poll)
                 }
-              } elsewhen (io.next_read_slot.valid) {
+              } elsewhen (io.reader_next_slot.valid) {
                 // We don't have a read slot yet, but there is a free one, so allocate it.
-                io.next_read_slot.ready := True
+                io.reader_next_slot.ready := True
 
-                // Pushing into the read queue might take a bit, but io.next_read_slot only fires one cycle.
+                // Pushing into the read queue might take a bit, but io.reader_next_slot only fires one cycle.
                 // Therefore, remember the slot, so we go down the haveReadSlot path next cycle.
                 newMessage.hasReadSlot := True
-                newMessage.readSlot := io.next_read_slot.payload
+                newMessage.readSlot := io.reader_next_slot.payload
                 // Clearing here means we won't get blocked for the next read descriptor of this message,
                 // since technically the slot is no longer free now so doPoll would mask out the queue otherwise
                 blockedByReassembly(pollQueue) := False
-                slotCompletedReads(io.next_read_slot.payload) := U(0, s.descriptorBits + (1 bits))
+                slotCompletedReads(io.reader_next_slot.payload) := U(0, s.descriptorBits + (1 bits))
 
                 // Try to push into the queue in the first cycle.
                 io.fetch_req.valid := True
-                io.fetch_req.payload.slot := io.next_read_slot.payload
+                io.fetch_req.payload.slot := io.reader_next_slot.payload
                 io.fetch_req.payload.pos := U(0)
                 when (io.fetch_req.fire) {
                   newMessage.readLen := descriptor.length.resized
