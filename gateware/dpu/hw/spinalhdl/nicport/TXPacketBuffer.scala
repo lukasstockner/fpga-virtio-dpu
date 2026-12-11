@@ -26,7 +26,7 @@ case class TXPacketBuffer(inCd: ClockDomain, outCd: ClockDomain) extends Compone
   val mem = Mem(Bits(256 bits), 512)
 
   // Signal available packets to the pop side
-  val available = new StreamFifoCC(TXPacketInfo(), 4, inCd, outCd)
+  val available = new StreamFifoCC(TXPacketInfo(), 4, inCd, outCd, withPopBufferedReset = true)
 
   val nextReadGray = Bits(9 bits)
 
@@ -57,7 +57,7 @@ case class TXPacketBuffer(inCd: ClockDomain, outCd: ClockDomain) extends Compone
     when (available.io.push.fire) (frags.clearAll())
   }
 
-  val pop = new ClockingArea(outCd) {
+  val pop = new ClockingArea(outCd.withBufferedResetFrom(inCd)) {
     val pos = Reg(UInt(9 bits)) init U(0)
     val nextPos = CombInit(pos)
     pos := nextPos

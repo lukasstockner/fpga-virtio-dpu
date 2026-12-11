@@ -35,7 +35,8 @@ case class BlockEncoder() extends Component {
     val data = new State {
       whenIsActive {
         io.input.ready := io.output.ready
-        // TODO: Assert input valid
+        // TODO: Check good flag, spoil packet otherwise (by inserting an error block).
+        // TODO: Assert input valid, or better, spoil packet.
         when (io.input.payload.last) {
           // If the last fragment is completely full, we need to add another fragment with a 0-byte termination.
           when (io.input.payload.length(4 downto 0) === U(0)) {

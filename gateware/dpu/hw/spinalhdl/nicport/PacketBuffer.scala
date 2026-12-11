@@ -17,7 +17,7 @@ case class PacketBuffer(inCd: ClockDomain, outCd: ClockDomain) extends Component
 
   // 64KiB => 2048 entries
   val mem = Mem(Bits(256 bits), 2048)
-  val packets = StreamFifoCC(PacketBufferEntry(11 bits), 1024, inCd, outCd)
+  val packets = new StreamFifoCC(PacketBufferEntry(11 bits), 1024, inCd, outCd, withPopBufferedReset = true)
 
   val readGray = Bits(11 bits)
 
@@ -56,7 +56,7 @@ case class PacketBuffer(inCd: ClockDomain, outCd: ClockDomain) extends Component
     }
   }
 
-  val pop = new ClockingArea(outCd) {
+  val pop = new ClockingArea(outCd.withBufferedResetFrom(inCd)) {
     val output = Stream(Fragment(PacketData()))
 
     packets.io.pop.setBlocked()
