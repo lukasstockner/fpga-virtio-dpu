@@ -82,8 +82,9 @@ class DPU(LiteXModule):
                 "cfg_err_fatal_out": 1,
                 "cfg_local_error_out": 5,
             },
-            ("pcie", "sniffer"): {
-                "write_address": 32,
+            ("pcie_sniffer", "sniffer"): {
+                "ring_write": 32,
+                "timer": 48,
             },
         }
 
@@ -121,6 +122,7 @@ class DPU(LiteXModule):
 
         self.csr_sniffer_start = csr.CSRStorage(name="sniffer_start", size=32, description="The start address of the sniffer DMA")
         self.csr_sniffer_end = csr.CSRStorage(name="sniffer_end", size=32, description="The end address of the sniffer DMA")
+        self.csr_sniffer_read = csr.CSRStorage(name="sniffer_read", size=32, description="The read address of the sniffer DMA")
 
         counter_signals = {}
         for (counter, size) in counters.items():
@@ -205,7 +207,6 @@ class DPU(LiteXModule):
             i_commands_nic_reset_pma = self.csr_control.fields.reset_pma,
             i_commands_nic_eye_poll = self.eyePollStatus,
             i_commands_nic_autoneg_rx = self.autonegRxStatus,
-            i_commands_pcie_write_address_set = self.csr_sniffer_start.re,
 
             i_control_nic_autoneg = self.csr_control.fields.autoneg,
             i_control_nic_loopback = self.csr_control.fields.loopback,
@@ -215,8 +216,9 @@ class DPU(LiteXModule):
             i_control_nic_autoneg_page_3 = self.csr_autoneg_tx_3.storage,
             i_control_pcie_oprom_enable = self.csr_control.fields.oprom,
             i_control_pcie_sniffer_enable = self.csr_control.fields.sniffer,
-            i_control_pcie_write_address = self.csr_sniffer_start.storage,
-            i_control_pcie_write_address_end = self.csr_sniffer_end.storage,
+            i_control_pcie_sniffer_ring_start = self.csr_sniffer_start.storage,
+            i_control_pcie_sniffer_ring_end = self.csr_sniffer_end.storage,
+            i_control_pcie_sniffer_ring_read = self.csr_sniffer_read.storage,
 
             o_done_nic_eye_poll = self.eyePollDone,
             o_done_nic_autoneg_rx = self.autonegRxDone,

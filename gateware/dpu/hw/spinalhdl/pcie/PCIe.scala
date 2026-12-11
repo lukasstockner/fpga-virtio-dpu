@@ -11,14 +11,14 @@ import spinal.lib.bus.wishbone.WishboneDecoder
 import spinal.lib.bus.misc.MaskMapping
 
 case class PCIeControl() extends Bundle {
-  val write_address = UInt(32 bits)
-  val write_address_end = UInt(32 bits)
   val oprom_enable = Bool()
   val sniffer_enable = Bool()
+  val sniffer_ring_start = UInt(32 bits)
+  val sniffer_ring_end = UInt(32 bits)
+  val sniffer_ring_read = UInt(32 bits)
 }
 
 case class PCIeCommands() extends Bundle {
-  val write_address_set = Bool()
 }
 
 case class PCIeControllerStatus() extends Bundle {
@@ -45,7 +45,8 @@ case class PCIeControllerStatus() extends Bundle {
 case class PCIeStatus() extends Bundle {
   val controller = PCIeControllerStatus()
 
-  val write_address = UInt(32 bits)
+  val sniffer_ring_write = UInt(32 bits)
+  val sniffer_timer = UInt(48 bits)
 }
 
 // The entire PCIe subsystem.
@@ -154,10 +155,10 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
       val (rq0, rq1) = StreamFork2(rqBus)
       val (rc0, rc1) = StreamFork2(ip.io.m_axis_rc.toTLP())
 
-      sniffer.io.cq <-< cq1
-      sniffer.io.cc <-< cc1
-      sniffer.io.rq <-< rq1
-      sniffer.io.rc <-< rc1
+      sniffer.io.cq <-/< cq1
+      sniffer.io.cc <-/< cc1
+      sniffer.io.rq <-/< rq1
+      sniffer.io.rc <-/< rc1
 
       cqBus << cq0
       ip.io.s_axis_cc.toTLP() << cc0
@@ -166,13 +167,14 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
     }
 
     sniffer.io.dmaBus >> io.dmaBus
-    io.status.write_address := sniffer.io.writeAddress
-    sniffer.io.writeAddressEnd := io.control.write_address_end
-    sniffer.io.writeAddressSet.payload := io.control.write_address
-    sniffer.io.writeAddressSet.valid := io.commands.write_address_set
+    io.status.sniffer_ring_write := sniffer.io.ringWrite
+    sniffer.io.ringStart := io.control.sniffer_ring_start
+    sniffer.io.ringEnd := io.control.sniffer_ring_end
+    sniffer.io.ringRead := io.control.sniffer_ring_read
     sniffer.io.enabled := io.control.sniffer_enable
+    io.status.sniffer_timer := sniffer.io.timer
   } else {
-    io.status.write_address := U(0)
+    io.status.sniffer_ring_write := U(0)
     cqBus << ip.io.m_axis_cq.toTLP()
     ccBus >> ip.io.s_axis_cc.toTLP()
     rqBus >> ip.io.s_axis_rq.toTLP()

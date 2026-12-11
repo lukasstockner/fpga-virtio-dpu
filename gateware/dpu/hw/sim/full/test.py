@@ -896,6 +896,11 @@ async def test(dut):
 
     await setup40G(dut)
 
+    dut.io_control_pcie_sniffer_enable.value = False
+    dut.io_control_pcie_sniffer_ring_start.value = 0x100000
+    dut.io_control_pcie_sniffer_ring_end.value = 0x200000
+    dut.io_control_pcie_sniffer_ring_read.value = 0x1fffe0
+
     assert await waitUntilTrue(dut.io_status_nic_qpll_lock, dut.clk, 1000)
     log.info("QPLL locked")
     assert await waitUntilTrue(dut.io_status_nic_tx_clock, dut.clk, 1000)

@@ -21,7 +21,7 @@ case class Control() extends Bundle {
 
 case class Commands() extends Bundle {
   val nic = NICPortCommands()
-  val pcie_write_address_set = Bool()
+  val pcie = PCIeCommands()
 }
 
 case class Done() extends Bundle {
@@ -75,7 +75,7 @@ case class DPU() extends Component {
   pcie.io.slot_rst_n <> io.pcie_reset_n
   pcie.io.free_clk <> io.lane_clk
   pcie.io.status <> io.status.pcie
-  pcie.io.commands.write_address_set <> io.commands.pcie_write_address_set
+  pcie.io.commands <> io.commands.pcie
   pcie.io.dmaBus >> io.dma_bus
   pcie.io.control <> io.control.pcie
 

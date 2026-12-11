@@ -28,12 +28,17 @@ case class DUT() extends Component {
   nicPort.io.done <> io.done.nic
 
   val pcieSettings = Settings(16, 8, 16384, 8, 8, 64, 4, 8, 16, 8, "")
-  val pcie = new PcieSystem(false, false, pcieSettings)
+  val pcie = new PcieSystem(true, false, pcieSettings)
   pcie.io.free_clk <> io.lane_clk
   pcie.io.slot_rst_n <> io.pcie_reset_n
   pcie.io.status <> io.status.pcie
-  pcie.io.commands.write_address_set <> io.commands.pcie_write_address_set
+  pcie.io.commands <> io.commands.pcie
   pcie.io.control <> io.control.pcie
+
+  pcie.io.dmaBus.aw.ready := True
+  pcie.io.dmaBus.w.ready := True
+  pcie.io.dmaBus.b.payload.assignDontCare()
+  pcie.io.dmaBus.b.valid := Reg(Bool) init False setWhen(pcie.io.dmaBus.w.fire) clearWhen(pcie.io.dmaBus.b.fire)
 
   val rxPacketBuffer = List(PacketBuffer(nicPort.cdTx, pcie.cdPcie), PacketBuffer(nicPort.cdTx, pcie.cdPcie), PacketBuffer(nicPort.cdTx, pcie.cdPcie))
   nicPort.cdTx {
