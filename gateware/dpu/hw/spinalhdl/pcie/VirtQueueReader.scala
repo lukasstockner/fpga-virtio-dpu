@@ -445,7 +445,7 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
     val done = new State {
       whenIsActive {
         // Flush pending write
-        writeEnable := (writePendingMask =/= B(0))
+        writeEnable := True
 
         // Update info
         nextInfo.pos := nextWritePos
@@ -455,7 +455,9 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
           // Put tag back into the available queue.
           availableReadTagQueue.io.push.payload := readTagReg
           availableReadTagQueue.io.push.valid := True
-          // TODO: Assert availableTagQueue.io.push.ready
+          when (!availableReadTagQueue.io.push.ready) {
+            io.err := U(1)
+          }
 
           // Check if all reads for one request were served
           val nextInflightReq = inflightRequestDoneReads(info.requestTag) + 1
@@ -474,7 +476,7 @@ case class VirtioQueueReader[T <: Data](tagType: HardType[T], s: Settings) exten
         // for the memory.
         val nextTag = desc.tag(6 downto 0).resized
         when (io.tlp_rc.valid && nextTag === readTagReg) {
-          // TODO: Assert tag(7)
+          // TODO: Assert tag(4)
           doLoadInfo := False
           goto(recvCompletion)
         } otherwise {
