@@ -8,6 +8,8 @@ import spinal.lib._
 import spinal.lib.bus.wishbone._
 import spinal.lib.bus.misc.MaskMapping
 import spinal.lib.bus.amba4.axilite.AxiLite4
+import spinal.core.internals.PhaseDeviceHandler
+import spinal.core.internals.PhaseDeviceDefault
 
 case class Status() extends Bundle {
   val nic = NICPortStatus()
@@ -128,14 +130,17 @@ case class DPU() extends Component {
   noIoPrefix()
 }
 
+object PhaseKeep extends PhaseKeep
+class PhaseKeep extends PhaseDeviceDefault{
+  override def onCrossClockMaxDelay(config: SpinalConfig, sources: Iterable[BaseType], target: BaseType) = {
+    sources.foreach(_.addAttribute(KeepAttribute.keep))
+    target.addAttribute(KeepAttribute.keep)
+  }
+}
+
 object BuildTopLevel extends App {
   def addTags(c: Component) = {
     c.walkComponents(cc => {
-      // Remove "keep_hierarchy" attributes
-      cc.removeTags(cc.getTags().filter {
-        case f: AttributeString => f.getName == "keep_hierarchy"
-        case _                  => false
-      })
       // Add "keep" attributes to false path sources
       cc.dslBody.walkStatements {
         case s: SpinalTagReady =>
@@ -153,7 +158,9 @@ object BuildTopLevel extends App {
   val config = SpinalConfig(
     targetDirectory = "hw/gen/synth",
     privateNamespace = true,
-    genLineComments = true
+    genLineComments = true,
+    device = Device.XILINX,
+    devicePhaseHandler = PhaseKeep,
   ).addStandardMemBlackboxing(blackboxAllWhatsYouCan)
 
   val report = config.generateVerilog(addTags(DPU()))
