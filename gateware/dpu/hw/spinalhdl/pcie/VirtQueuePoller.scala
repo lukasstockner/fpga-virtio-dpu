@@ -294,8 +294,8 @@ case class VirtioQueuePoller(s: Settings) extends Component {
     // - Whetver we need a reassembly buffer and, if yes, whether one is available
     val doPoll = needsPoll & ~slotsFull & (~blockedByReassembly | io.reader_next_slot.valid.asBits #* s.numQueues)
 
-    // Holds the first DW of descriptor data from the completion TLP's first fragment.
-    val descriptorStart = Reg(Bits(32 bits))
+    // Stores the read result until we're done processing it
+    val descriptorReg = Reg(PackedDescriptor())
 
     // Whether we're in the middle of a descriptor chain representing one message (= the previous descriptor had the NEXT flag)
     val inChain = Reg(Bool) init False
@@ -506,7 +506,7 @@ case class VirtioQueuePoller(s: Settings) extends Component {
           // We always request 4 DWs (one descriptor), and they're 16B-aligned,
           // so the host must respond in a single completion.
           // Therefore, we will have one DW of data here, and one in the next beat.
-          descriptorStart := io.tlp_rc.payload.fragment.data(127 downto 96)
+          descriptorReg.assignFromBits(io.tlp_rc.payload.fragment.data(127 downto 96), 31, 0)
           goto(recvData)
         }
       }
@@ -515,8 +515,14 @@ case class VirtioQueuePoller(s: Settings) extends Component {
     val recvData = new State {
       val consumedDesc = Bool()
       consumedDesc := False
-      val descriptor = PackedDescriptor()
-      descriptor.assignDontCare()
+      val descriptor = CombInit(descriptorReg)
+
+      // To avoid blocking the RC stream, we ack and store the data as soon as it arrives.
+      val haveDataReg = Reg(Bool)
+      val haveData = CombInit(haveDataReg)
+      onEntry {
+        haveDataReg := False
+      }
 
       onExit {
         // Consume fragment on exit
@@ -559,10 +565,18 @@ case class VirtioQueuePoller(s: Settings) extends Component {
           when (!io.tlp_rc.payload.last) {
             io.err := U(12)
           }
+          when (haveDataReg) {
+            io.err := U(15)
+          }
 
-          descriptor.assignFromBits(descriptorStart, 31, 0)
+          io.tlp_rc.ready := True
+          haveDataReg := True
+          haveData := True
+          descriptorReg.assignFromBits(io.tlp_rc.payload.fragment.data(95 downto 0), 127, 32)
           descriptor.assignFromBits(io.tlp_rc.payload.fragment.data(95 downto 0), 127, 32)
+        }
 
+        when (haveData) {
           when (descriptor.flag_avail =/= wrapCounter(pollQueue) || descriptor.flag_used === wrapCounter(pollQueue)) {
             // Descriptor is not available.
             // Should not happen in the middle of a chain.
