@@ -1,7 +1,7 @@
 #!/bin/bash
 set -eEuxo pipefail
 
-(cd firmware; cargo build)
+(cd firmware; cargo build --bin dpu-fw)
 
 TFTP=$(mktemp -d)
 trap 'rm -r -- "$TFTP"' EXIT

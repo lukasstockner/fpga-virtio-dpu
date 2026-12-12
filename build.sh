@@ -18,4 +18,4 @@ gateware/build.sh tqtt
 
 # Build firmware
 firmware/pac/generate.sh gateware/build/tqtt_platform
-(cd firmware; cargo build)
+(cd firmware; cargo build --bin dpu-fw)

@@ -20,6 +20,7 @@ use dpu_hal::{
 
 mod nic;
 mod panic;
+mod sniffer;
 
 static UART: StaticCell<Uart> = StaticCell::new();
 static UART_WRITER: StaticCell<Mutex<RefCell<UartWriter>>> = StaticCell::new();
@@ -98,6 +99,13 @@ async fn embassy_main(spawner: Spawner) {
             }
             pcie_up = cur_pcie_up;
         }
-        Timer::after_millis(100).await;
+        let err = dpu.status_err().read();
+        if err.cfg_err_nonfatal_out().bit()
+            || err.cfg_err_fatal_out().bit()
+            || err.cfg_local_error_out().bits() != 0
+        {
+            log::error!("PCIe error: {err:?}");
+        }
+        Timer::after_millis(500).await;
     }
 }

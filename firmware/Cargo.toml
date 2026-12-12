@@ -35,3 +35,4 @@ embassy-futures.workspace = true
 embassy-time.workspace = true
 static_cell.workspace = true
 bitpiece = "2.6.0"
+futures = { version = "0.3.34", default-features = false, features = ["alloc", "async-await"] }
