@@ -15,12 +15,14 @@ use static_cell::StaticCell;
 
 use dpu_hal::{
     Platform,
+    i2c::I2c,
     uart::{Uart, UartReader, UartWriter},
 };
 
 mod eth;
 mod nic;
 mod panic;
+mod sfp;
 mod sniffer;
 
 static UART: StaticCell<Uart> = StaticCell::new();
@@ -33,6 +35,7 @@ async fn cmd_task(
     mut uart_reader: UartReader<'static>,
     mut reset: dpu_hal::Reset,
     dpu: &'static Dpu0,
+    mut i2c: Option<I2c>,
 ) {
     let mut cmd = [0; 1024];
     let mut cmd_len = 0;
@@ -62,6 +65,11 @@ async fn cmd_task(
                 }
                 "oprom off" => {
                     dpu.control().modify(|_, w| w.oprom().clear_bit());
+                }
+                "i2c dump" => {
+                    if let Some(i2c) = i2c.as_mut() {
+                        sfp::dump_module(i2c).await;
+                    }
                 }
                 other => {
                     log::error!("Unknown command {other}");
@@ -93,8 +101,16 @@ async fn embassy_main(spawner: Spawner) {
 
     let dpu = DPU.init(platform.dpu);
 
-    spawner.spawn(cmd_task(uart_reader, platform.reset, dpu).unwrap());
+    // Perform I2C bus scan
+    let mut i2c = platform.qsfp_i2c;
+    let i2c = if sfp::detect_module(&mut i2c).await {
+        sfp::configure_cdr(&mut i2c, false).await;
+        Some(i2c)
+    } else {
+        None
+    };
 
+    spawner.spawn(cmd_task(uart_reader, platform.reset, dpu, i2c).unwrap());
 
     nic::reset(dpu).await;
     nic::acquire_40g(dpu).await;

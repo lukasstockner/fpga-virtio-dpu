@@ -5,9 +5,10 @@ use embedded_alloc::LlffHeap;
 use embedded_io::Write as _;
 use riscv::interrupt::Interrupt::MachineTimer;
 
-use crate::{eth::Eth, interrupt::Plic, uart::Uart};
+use crate::{eth::Eth, i2c::I2c, interrupt::Plic, uart::Uart};
 
 pub mod eth;
+pub mod i2c;
 pub mod interrupt;
 pub mod log;
 pub mod timer;
@@ -29,6 +30,7 @@ pub struct Platform {
     pub uart: Uart,
     pub dpu: Dpu0,
     pub eth: Eth,
+    pub qsfp_i2c: I2c,
     pub reset: Reset,
 }
 
@@ -54,6 +56,7 @@ impl Platform {
         let reset = Reset(peripherals.ctrl);
         let dpu = peripherals.dpu0;
         let eth = Eth::new(peripherals.ethmac, peripherals.ethphy);
+        let qsfp_i2c = I2c::new(peripherals.dpu0_i2c, 100000);
 
         // Enable interrupts
         unsafe { riscv::interrupt::enable() };
@@ -66,6 +69,7 @@ impl Platform {
             uart,
             eth,
             dpu,
+            qsfp_i2c,
             reset,
         }
     }
