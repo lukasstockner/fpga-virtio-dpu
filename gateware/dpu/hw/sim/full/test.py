@@ -1,12 +1,9 @@
-import functools
-from typing import Generator, Iterator
 import logging
 import random
-import zlib
 
 import cocotb
 import cocotb.types
-from cocotb.triggers import FallingEdge, RisingEdge, Timer, with_timeout, Lock, Event
+from cocotb.triggers import FallingEdge, RisingEdge, Timer, Lock, Event
 from cocotb.clock import Clock
 from cocotb.queue import Queue
 from fractions import Fraction
@@ -24,6 +21,7 @@ log = logging.getLogger("test")
 logging.getLogger("cocotb.ip").setLevel(logging.WARN)
 logging.getLogger("cocotb.pcie.RootComplex").setLevel(logging.WARN)
 logging.getLogger("cocotb.pcie.RootPort").setLevel(logging.WARN)
+logging.getLogger("cocotb.pcie.UltraScalePlusPcieDevice").setLevel(logging.WARN)
 logging.getLogger("cocotb.pcie.UltraScalePlusPcieFunction").setLevel(logging.WARN)
 
 def prbs31(seed):
@@ -419,7 +417,7 @@ class VirtioDevice:
 
         # RESET -> ACKNOWLEDGE -> DRIVER
         await common.write1(20, 0x00)
-        for _ in range(100):
+        for _ in range(400):
             if await common.read1(20) == 0x00:
                 break
             await Timer(100, 'ns')
@@ -491,7 +489,7 @@ class VirtioDevice:
         assert (await common.read1(20)) == 0x0f
         self.log.info("VirtIO initialization done")
 
-async def setup40G(dut):
+async def setupNIC(dut):
     for lane in range(4):
         gty = getattr(dut.nicPort, f"lanes_{lane}_lane").gty
 
@@ -538,11 +536,37 @@ async def setup40G(dut):
                 gty.rxdata_out.value = rx & 0xffffffffffffffff
         cocotb.start_soon(loopback(gty))
 
-    # Reset
+async def waitUntilTrue(sig, clk, max_cycles):
+    for _ in range(max_cycles):
+        await FallingEdge(clk)
+        if isinstance(sig.value, cocotb.types.Logic) and sig.value:
+            return True
+        if isinstance(sig.value, cocotb.types.LogicArray) and all(x for x in sig.value):
+            return True
+    return False
+
+async def resetNIC(dut, log: logging.Logger):
     await FallingEdge(dut.clk)
     dut.io_commands_nic_reset_pma.value = 1
     await FallingEdge(dut.clk)
     dut.io_commands_nic_reset_pma.value = 0
+
+    assert await waitUntilTrue(dut.io_status_nic_qpll_lock, dut.clk, 10000)
+    log.info("QPLL locked")
+    assert await waitUntilTrue(dut.io_status_nic_tx_clock, dut.clk, 10000)
+    log.info("TX clock running")
+    assert await waitUntilTrue(dut.io_status_nic_tx_running, dut.clk, 10000)
+    log.info("TX running")
+    assert await waitUntilTrue(dut.io_status_nic_rx_clock, dut.clk, 10000)
+    log.info("RX clock running")
+    assert await waitUntilTrue(dut.io_status_nic_rx_running, dut.clk, 10000)
+    log.info("RX running")
+    assert await waitUntilTrue(dut.io_status_nic_block_lock, dut.clk, 10000)
+    log.info("Block lock done")
+    assert await waitUntilTrue(dut.io_status_nic_marker_lock, dut.clk, 10000)
+    log.info("Marker lock done")
+    assert await waitUntilTrue(dut.io_status_nic_aligned, dut.clk, 10000)
+    log.info("Alignment done")
 
 class Descriptor:
     def __init__(self, data = bytearray([0] * 16)) -> None:
@@ -736,13 +760,64 @@ class VirtQueue:
             self.descriptor_freed.clear()
             await self.descriptor_freed.wait()
 
-async def driveTx(queue: VirtQueue, pool: Pool, txPort: int):
-    page_region = pool.alloc_region(16384 * 4096)
-    avail_pages = list(range(16384))
+async def packetSource(txPort: int, packets: Queue[bytes], log: logging.Logger, gap_us: float):
+    packetCounters = [0 for _ in range(3)]
+    while True:
+        num_packets = int(pow(2, random.random() * 8))
+        for _ in range(num_packets):
+            rxPort = random.randint(0, 2)
+            packetCtr = packetCounters[rxPort]
+            packetCounters[rxPort] += 1
+
+            if random.random() < 0.5:
+                pkt_length = random.randint(14, 128)
+            else:
+                pkt_length = random.randint(1280, 9230)
+            pkt = bytearray([rxPort, txPort]) + packetCtr.to_bytes(4, 'big') + pkt_length.to_bytes(2, 'big') + bytearray(random.Random(packetCtr).randbytes(pkt_length - 8))
+
+            log.debug(f"TX {txPort} -> {rxPort}: {packetCtr} - {pkt.hex()}")
+            await packets.put(bytes(pkt))
+
+            if gap_us:
+                await Timer(gap_us, 'us')
+
+async def packetSink(rxPort: int, packets: Queue[bytes], log: logging.Logger, lossless: bool, restarted: bool):
+    nextPacketCounter = [0 for _ in range(3)]
+    numPackets = 0
+    while True:
+        pkt = await packets.get()
+
+        assert pkt[0] == rxPort
+        txPort = pkt[1]
+        packetCtr = int.from_bytes(pkt[2:6], 'big')
+        pkt_length = int.from_bytes(pkt[6:8], 'big')
+
+        log.debug(f"RX {txPort} -> {rxPort}: {packetCtr} - {pkt.hex()}")
+
+        # Might have padding bytes on short packets
+        assert len(pkt) >= pkt_length
+        payload = pkt[8:pkt_length]
+
+        if restarted and numPackets < 32:
+            # Old packets can be left in the queue
+            pass
+        elif lossless:
+            assert packetCtr == nextPacketCounter[txPort]
+        else:
+            assert packetCtr >= nextPacketCounter[txPort]
+        nextPacketCounter[txPort] = packetCtr + 1
+        numPackets += 1
+
+        expected = random.Random(packetCtr).randbytes(len(payload))
+        assert payload == expected
+
+async def driveTx(queue: VirtQueue, pool: Pool, packets: Queue[bytes], pageSize: int):
+    page_region = pool.alloc_region(16384 * pageSize)
+    avail_pages = list(range(pageSize))
     def get_page():
         (id,) = random.sample(avail_pages, 1)
         avail_pages.remove(id)
-        page = page_region.create_window(4096 * id, 4096)
+        page = page_region.create_window(pageSize * id, pageSize)
         return (id, page)
 
     async def pop():
@@ -754,87 +829,55 @@ async def driveTx(queue: VirtQueue, pool: Pool, txPort: int):
                 avail_pages.append(id)
     cocotb.start_soon(pop())
 
-    packetCounters = [0 for _ in range(3)]
     while True:
-        num_packets = int(pow(2, random.random() * 8))
-        for _ in range(num_packets):
-            iovecs = []
+        pkt = await packets.get()
+        iovecs = []
 
+        (id, buf) = get_page()
+        offset = random.randint(0, 63) # Offset within page
+        buf = buf.create_window(offset, 12)
+        await buf.write(0, b'\x00') # TODO
+        iovecs.append((id, False, buf))
+
+        while pkt:
             (id, buf) = get_page()
             offset = random.randint(0, 63) # Offset within page
-            buf = buf.create_window(offset, 12)
-            await buf.write(0, b'\x00') # TODO
+            length = min(len(pkt), pageSize - offset)
+            buf = buf.create_window(offset, length)
+            await buf.write(0, pkt[0:length])
             iovecs.append((id, False, buf))
+            pkt = pkt[length:]
 
-            rxPort = random.randint(0, 2)
-            packetCtr = packetCounters[rxPort]
-            packetCounters[rxPort] += 1
+        await queue.make_available(iovecs)
+        await queue.do_notify()
 
-            data_length = int(pow(2, random.random() * 7.15 + 6))
-            data = bytearray([rxPort, txPort]) + packetCtr.to_bytes(4, 'big') + bytearray(random.Random(packetCtr).randbytes(data_length - 6))
-
-            for pos in range(0, len(data), 4096):
-                (id, buf) = get_page()
-                length = min(4096, len(data) - pos)
-                offset = random.randint(0, 4096 - length) # Offset within page
-                buf = buf.create_window(offset, length)
-                await buf.write(0, data[pos:pos+length])
-                iovecs.append((id, False, buf))
-
-            await queue.make_available(iovecs)
-        queue.log.info("Burst submitted")
-        await queue.drain()
-        queue.log.info("Queue drained")
-        await Timer(random.randint(1, 20000), 'ns')
-
-async def driveRx(queue: VirtQueue, pool: Pool, rxPort: int):
-    page_region = pool.alloc_region(16384 * 4096)
+async def driveRx(queue: VirtQueue, pool: Pool, packets: Queue[bytes], pageSize: int):
+    page_region = pool.alloc_region(16384 * pageSize)
     avail_pages = list(range(16384))
     def get_page():
         (id,) = random.sample(avail_pages, 1)
         avail_pages.remove(id)
-        page = page_region.create_window(4096 * id, 4096)
+        page = page_region.create_window(pageSize * id, pageSize)
         return (id, page)
 
-    packetCounters = [-1 for _ in range(3)]
-
     async def pop():
-        numPkts = 0
         while True:
             (iovecs, length, write) = await queue.completion_queue.get()
             assert write
             assert length >= 12
 
-            # Check packet data
-            packetLen = length - 12
-            txPort = None
-            rand = None
-            for i, (_, buf) in enumerate(iovecs[1:]):
-                data = await buf.read(0, min(packetLen, 4096))
-                packetLen -= len(data)
-                if i == 0:
-                    assert data[0] == rxPort
-                    txPort = data[1]
+            data = bytearray()
+            for id, buf in iovecs:
+                bufLen = min(length, buf.size)
+                data += await buf.read(0, bufLen)
+                length -= bufLen
 
-                    packetCtr = int.from_bytes(data[2:6], 'big')
-                    # The counter can jump backwards after a reset,
-                    # since there may still be pre-reset packets in
-                    # the queue.
-                    assert packetCtr > packetCounters[txPort] or numPkts < 32
-                    packetCounters[txPort] = packetCtr
-                    rand = random.Random(packetCtr).randbytes(length - 18)
-
-                    data = data[6:]
-                assert rand is not None
-                assert data == rand[:len(data)]
-                rand = rand[len(data):]
-                if packetLen == 0: break
-
-            # Free iovec pages
-            for (id, _) in iovecs:
+                # Free iovec page
                 avail_pages.append(id)
 
-            numPkts += 1
+                if length == 0: break
+
+            await packets.put(bytes(data[12:]))
     cocotb.start_soon(pop())
 
     while True:
@@ -845,7 +888,8 @@ async def driveRx(queue: VirtQueue, pool: Pool, rxPort: int):
         buf = buf.create_window(offset, 12)
         iovecs.append((id, True, buf))
 
-        data_pages = [get_page() for _ in range(4)]
+        num_data_pages = (9242 + pageSize - 1) // pageSize
+        data_pages = [get_page() for _ in range(num_data_pages)]
         iovecs += [(id, True, buf) for (id, buf) in data_pages]
 
         await queue.make_available(iovecs)
@@ -856,11 +900,24 @@ class VirtioNet(VirtioDevice):
         self.log.setLevel(logging.INFO)
         self.port = port
 
-    async def run(self, pool: Pool):
+    async def run(self, pool: Pool, restarted: bool):
         await self.initialize(pool, ['rx', 'tx'])
 
-        self.rx = cocotb.start_soon(driveRx(self.queues[0], pool, self.port))
-        self.tx = cocotb.start_soon(driveTx(self.queues[1], pool, self.port))
+        self.tx_packets = Queue(4)
+        self.rx_packets = Queue(4)
+        self.source = cocotb.start_soon(packetSource(self.port, self.tx_packets, self.log.getChild("source"), 0))
+        self.sink = cocotb.start_soon(packetSink(self.port, self.rx_packets, self.log.getChild("sink"), False, restarted))
+
+        self.rx = cocotb.start_soon(driveRx(self.queues[0], pool, self.rx_packets, 4096))
+        self.tx = cocotb.start_soon(driveTx(self.queues[1], pool, self.tx_packets, 4096))
+
+    def stop(self):
+        self.source.cancel()
+        self.sink.cancel()
+        self.rx.cancel()
+        self.tx.cancel()
+        for q in self.queues:
+            q.msix.cb.clear()
 
     def report(self, secs: float):
         rx = self.queues[0]
@@ -872,19 +929,10 @@ class VirtioNet(VirtioDevice):
     def getInOut(self):
         return (self.queues[0].bytes_in, self.queues[1].bytes_out)
 
-async def waitUntilTrue(sig, clk, max_cycles):
-    for _ in range(max_cycles):
-        await FallingEdge(clk)
-        if isinstance(sig.value, cocotb.types.Logic) and sig.value:
-            return True
-        if isinstance(sig.value, cocotb.types.LogicArray) and all(x for x in sig.value):
-            return True
-    return False
-
 @cocotb.test()
 async def test(dut):
-    Clock(dut.clk, 10, 'ns').start()
-    Clock(dut.io_lane_clk, 10, 'ns').start()
+    Clock(dut.clk, 1.5, 'ns').start()
+    Clock(dut.io_lane_clk, 2, 'ns').start()
 
     # Reset
     await FallingEdge(dut.clk)
@@ -894,55 +942,38 @@ async def test(dut):
     dut.reset.value = 0
     await Timer(1, 'us')
 
-    await setup40G(dut)
-
     dut.io_control_pcie_sniffer_enable.value = False
     dut.io_control_pcie_sniffer_ring_start.value = 0x100000
     dut.io_control_pcie_sniffer_ring_end.value = 0x200000
     dut.io_control_pcie_sniffer_ring_read.value = 0x1fffe0
 
-    assert await waitUntilTrue(dut.io_status_nic_qpll_lock, dut.clk, 1000)
-    log.info("QPLL locked")
-    assert await waitUntilTrue(dut.io_status_nic_tx_clock, dut.clk, 1000)
-    log.info("TX clock running")
-    assert await waitUntilTrue(dut.io_status_nic_tx_running, dut.clk, 1000)
-    log.info("TX running")
-    assert await waitUntilTrue(dut.io_status_nic_rx_clock, dut.clk, 1000)
-    log.info("RX clock running")
-    assert await waitUntilTrue(dut.io_status_nic_rx_running, dut.clk, 1000)
-    log.info("RX running")
-    assert await waitUntilTrue(dut.io_status_nic_block_lock, dut.clk, 1000)
-    log.info("Block lock done")
-    assert await waitUntilTrue(dut.io_status_nic_marker_lock, dut.clk, 1000)
-    log.info("Marker lock done")
-    assert await waitUntilTrue(dut.io_status_nic_aligned, dut.clk, 1000)
-    log.info("Alignment done")
+    await setupNIC(dut)
 
     (devs, pool, vecs) = await setupPCIe(dut)
     log.info("PCIe device enumeration done")
 
-    nics: list[VirtioNet] = []
-    for i in range(3):
-        nic = VirtioNet(devs[i], vecs[i], i)
-        await nic.run(pool)
-        nics.append(nic)
+    for reset in range(4):
+        await resetNIC(dut, logging.getLogger("nic"))
 
-    for t in range(10000):
-        await Timer(100, 'us')
-        sec = (t+1)/10000
-        rx = 0
-        tx = 0
+        nics: list[VirtioNet] = []
+        for i in range(3):
+            nic = VirtioNet(devs[i], vecs[i], i)
+            await nic.run(pool, reset > 0)
+            nics.append(nic)
+
+        for t in range(10):
+            await Timer(100, 'us')
+            sec = (t+1)/10000
+            rx = 0
+            tx = 0
+            for nic in nics:
+                nic.report(sec)
+                (qRx, qTx) = nic.getInOut()
+                rx += qRx
+                tx += qTx
+            msg_tx = f"{tx / (1024 * 1024 * sec)} MiB/s"
+            msg_rx = f"{rx / (1024 * 1024 * sec)} MiB/s"
+            log.info(f"Total: TX {msg_tx}, RX {msg_rx}")
+
         for nic in nics:
-            nic.report(sec)
-            (qRx, qTx) = nic.getInOut()
-            rx += qRx
-            tx += qTx
-        msg_tx = f"{tx / (1024 * 1024 * sec)} MiB/s"
-        msg_rx = f"{rx / (1024 * 1024 * sec)} MiB/s"
-        log.info(f"Total: TX {msg_tx}, RX {msg_rx}")
-
-    for nic in nics:
-        nic.rx.cancel()
-        nic.tx.cancel()
-        for q in nic.queues:
-            q.msix.cb.clear()
+            nic.stop()
