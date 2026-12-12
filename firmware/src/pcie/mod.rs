@@ -1,3 +1,7 @@
+pub mod decode;
+pub mod descriptors;
+pub mod raw_bits;
+
 #[bitpiece::bitpiece(8, all)]
 #[derive(Debug)]
 pub struct Info {
