@@ -3,7 +3,11 @@ use core::pin::Pin;
 use alloc::boxed::Box;
 use dpu_fw::pcie::RawSnifferRecord;
 use dpu_pac::Dpu0;
+use embassy_futures::select::{Either, select};
+use embassy_net::{Stack, tcp::TcpSocket};
+use embedded_io_async::Write as _;
 use futures::Stream;
+use log::{info, warn};
 
 const SNIFF_BUFFER_SIZE: usize = 1 << 20;
 
@@ -79,5 +83,44 @@ impl<'a> Sniffer<'a> {
 
     pub fn as_stream(&mut self) -> impl Stream<Item = RawSnifferRecord> {
         futures::stream::unfold(self, |me| async { Some((me.get().await, me)) })
+    }
+
+    pub async fn serve(&mut self, net: Stack<'static>) {
+        if !net.is_config_up() {
+            info!("Waiting for network...");
+            net.wait_config_up().await;
+        }
+        info!("Network is up, IP is {}!", net.config_v4().unwrap().address);
+
+        let mut rx_buffer = [0u8; 4096];
+        let mut tx_buffer = [0u8; 4096];
+        let mut rx = [0u8; 1];
+        let mut sock = TcpSocket::new(net, &mut rx_buffer, &mut tx_buffer);
+        sock.accept(1234).await.unwrap();
+
+        self.enable();
+        info!("Sniffer is running!");
+        loop {
+            match select(sock.read(&mut rx), self.get()).await {
+                Either::First(Ok(0)) => {
+                    info!("Sniffer connection closed");
+                    break;
+                }
+                Either::First(Ok(_)) => (),
+                Either::First(Err(e)) => {
+                    warn!("Sniffer connection error: {e:?}");
+                }
+                Either::Second(pkt) => {
+                    let pkt: [u8; 36] = unsafe { core::mem::transmute(pkt) };
+                    if let Err(e) = sock.write_all(&pkt).await {
+                        warn!("Error on sniffer TX: {e:?}");
+                        break;
+                    }
+                }
+            }
+        }
+        sock.close();
+        self.disable();
+        info!("Sniffer is stopped!");
     }
 }

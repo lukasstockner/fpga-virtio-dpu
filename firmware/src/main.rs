@@ -18,6 +18,7 @@ use dpu_hal::{
     uart::{Uart, UartReader, UartWriter},
 };
 
+mod eth;
 mod nic;
 mod panic;
 mod sniffer;
@@ -70,6 +71,14 @@ async fn cmd_task(
     }
 }
 
+#[embassy_executor::task]
+async fn sniffer_task(dpu: &'static Dpu0, net: embassy_net::Stack<'static>) {
+    let mut sniffer = sniffer::Sniffer::new(dpu);
+    loop {
+        sniffer.serve(net).await;
+    }
+}
+
 #[embassy_executor::main]
 async fn embassy_main(spawner: Spawner) {
     let platform = Platform::init();
@@ -80,13 +89,18 @@ async fn embassy_main(spawner: Spawner) {
 
     info!("Basic setup complete!");
 
+    let net = eth::setup(&spawner, platform.eth).await;
+
     let dpu = DPU.init(platform.dpu);
 
     spawner.spawn(cmd_task(uart_reader, platform.reset, dpu).unwrap());
 
+
     nic::reset(dpu).await;
     nic::acquire_40g(dpu).await;
     info!("40G link is up");
+
+    spawner.spawn(sniffer_task(dpu, net).unwrap());
 
     let mut pcie_up = false;
     loop {

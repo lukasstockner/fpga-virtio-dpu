@@ -8,7 +8,8 @@ static READ_WAKER: AtomicWaker = AtomicWaker::new();
 fn irq() {
     let uart = unsafe { dpu_pac::Peripherals::steal() }.uart;
     let pending = uart.ev_pending().read();
-    uart.ev_enable().write(|w| w.rx().clear_bit().tx().clear_bit());
+    uart.ev_enable()
+        .write(|w| w.rx().clear_bit().tx().clear_bit());
     if pending.rx().bit_is_set() {
         READ_WAKER.wake();
     }
@@ -36,6 +37,7 @@ impl Uart {
         Plic::borrow_mut(|p| p.register(dpu_pac::Interrupt::uart, irq).unwrap());
         Self { dev: uart }
     }
+    /// # SAFETY
     /// Only use in emergency, breaks e.g. IRQ handling!
     pub unsafe fn steal_emergency() -> Self {
         Self {
@@ -175,11 +177,7 @@ impl<'a> embedded_io_async::Write for UartWriter<'a> {
         if buf.is_empty() {
             return Ok(0);
         }
-        Ok(UartWriteFuture {
-            uart: self,
-            buf,
-        }
-        .await)
+        Ok(UartWriteFuture { uart: self, buf }.await)
     }
 
     async fn flush(&mut self) -> Result<(), Self::Error> {
@@ -221,10 +219,6 @@ impl<'a> embedded_io_async::Read for UartReader<'a> {
         if buf.is_empty() {
             return Ok(0);
         }
-        Ok(UartReadFuture {
-            uart: self,
-            buf,
-        }
-        .await)
+        Ok(UartReadFuture { uart: self, buf }.await)
     }
 }

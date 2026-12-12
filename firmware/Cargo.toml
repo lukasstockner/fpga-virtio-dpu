@@ -33,6 +33,7 @@ critical-section.workspace = true
 embassy-executor = { version = "0.10.0", features = ["platform-riscv32", "log", "executor-thread"] }
 embassy-futures.workspace = true
 embassy-time.workspace = true
+embassy-net = { version = "0.9.1", features = ["dhcpv4", "log", "tcp"] }
 static_cell.workspace = true
 bitpiece = "2.6.0"
 futures = { version = "0.3.34", default-features = false, features = ["alloc", "async-await"] }

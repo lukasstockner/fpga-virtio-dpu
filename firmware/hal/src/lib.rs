@@ -5,8 +5,9 @@ use embedded_alloc::LlffHeap;
 use embedded_io::Write as _;
 use riscv::interrupt::Interrupt::MachineTimer;
 
-use crate::{interrupt::Plic, uart::Uart};
+use crate::{eth::Eth, interrupt::Plic, uart::Uart};
 
+pub mod eth;
 pub mod interrupt;
 pub mod log;
 pub mod timer;
@@ -27,6 +28,7 @@ impl Reset {
 pub struct Platform {
     pub uart: Uart,
     pub dpu: Dpu0,
+    pub eth: Eth,
     pub reset: Reset,
 }
 
@@ -51,6 +53,7 @@ impl Platform {
         uart.write_all(b"Hello world!\n").unwrap();
         let reset = Reset(peripherals.ctrl);
         let dpu = peripherals.dpu0;
+        let eth = Eth::new(peripherals.ethmac, peripherals.ethphy);
 
         // Enable interrupts
         unsafe { riscv::interrupt::enable() };
@@ -59,6 +62,11 @@ impl Platform {
         }
         Plic::borrow_mut(|p| p.enable());
 
-        Platform { uart, dpu, reset }
+        Platform {
+            uart,
+            eth,
+            dpu,
+            reset,
+        }
     }
 }
