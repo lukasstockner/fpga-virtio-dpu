@@ -210,6 +210,16 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
   val wishbone_cc = WishboneCC(io.soc_bus.config, ClockDomain.current, cdPcie)
   wishbone_cc.io.m << io.soc_bus
   val wishbone = new ClockingArea(cdPcie) {
+    val wb_bus = new Wishbone(wishbone_cc.c)
+    val bus = new WishboneSlaveFactory(wb_bus.adapt(WishboneConfig(8, 32, 4), true, false))
+    bus.read(address = 0,  bitOffset = 0,  that = U(s.numFunctions, 8 bits))
+    bus.read(address = 0,  bitOffset = 16, that = U(s.numQueues, 16 bits))
+    bus.read(address = 4,  bitOffset = 0,  that = U(s.readBufferLength, 32 bits))
+    bus.read(address = 8,  bitOffset = 0,  that = U(s.messageSlotCount, 16 bits))
+    bus.read(address = 8,  bitOffset = 16, that = U(s.descriptorsPerMessage, 16 bits))
+    bus.read(address = 12, bitOffset = 0,  that = U(s.queueSize, 16 bits))
+    bus.read(address = 12, bitOffset = 16, that = U(s.msiXVectors, 16 bits))
+
     val wb_drp_gty = Vec.fill(4)(new Wishbone(wishbone_cc.c))
     for (i <- 0 until 4) {
       val bridge = cdDrpGty(DrpBridge())
@@ -226,12 +236,15 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
       wishbone_cc.io.s,
       List(
         (wb_drp_core, MaskMapping(0x4000, 0xfc00)),
+        (wb_bus, MaskMapping(0x4400, 0xff00)),
         (wb_drp_gty(0), MaskMapping(0x1000, 0xfc00)),
         (wb_drp_gty(1), MaskMapping(0x1400, 0xfc00)),
         (wb_drp_gty(2), MaskMapping(0x1800, 0xfc00)),
         (wb_drp_gty(3), MaskMapping(0x1c00, 0xfc00)),
       )
     )
+
+    bus.printDataModel()
   }
 
   // Virtio
