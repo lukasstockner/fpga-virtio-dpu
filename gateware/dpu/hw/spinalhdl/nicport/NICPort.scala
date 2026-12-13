@@ -56,7 +56,7 @@ case class NICPort(with_phy: Boolean, with_drp: Boolean, alignmentWidth: BitCoun
     val qsfp_rx = with_phy generate (in port Vec.fill(4)(DiffPair()))
     val qsfp_tx = with_phy generate (out port Vec.fill(4)(DiffPair()))
 
-    val drp = with_drp generate Vec.fill(4)(slave(bus.wishbone.Wishbone(10, 16)))
+    val drp = with_drp generate Vec.fill(4)(slave(bus.wishbone.Wishbone(16, 32)))
 
     val status = out port NICPortStatus()
     val counters = out port NICPortCounters()

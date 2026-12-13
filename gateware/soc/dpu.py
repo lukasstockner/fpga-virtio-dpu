@@ -148,7 +148,7 @@ class DPU(LiteXModule):
             self.__setattr__(f"csr_status_{category}", csr.CSRStatus(name=f"status_{category}", fields=fields))
 
         # No burst supported (for now)!
-        self.drp_bus = wishbone.Interface(data_width=32, bursting=False)
+        self.soc_bus = wishbone.Interface(data_width=32, adr_width=16, bursting=False)
 
         self.dma_bus = axi.AXILiteInterface(data_width=32, address_width=32)
 
@@ -177,13 +177,14 @@ class DPU(LiteXModule):
             i_dma_bus_r_payload_data = self.dma_bus.r.data,
             i_dma_bus_r_payload_resp = self.dma_bus.r.resp,
 
-            i_drp_bus_ADR = self.drp_bus.adr,
-            i_drp_bus_CYC = self.drp_bus.cyc,
-            i_drp_bus_STB = self.drp_bus.stb,
-            i_drp_bus_WE = self.drp_bus.we,
-            o_drp_bus_DAT_MOSI = self.drp_bus.dat_w,
-            o_drp_bus_DAT_MISO = self.drp_bus.dat_r,
-            o_drp_bus_ACK = self.drp_bus.ack,
+            i_soc_bus_ADR = self.soc_bus.adr,
+            i_soc_bus_CYC = self.soc_bus.cyc,
+            i_soc_bus_STB = self.soc_bus.stb,
+            i_soc_bus_SEL = self.soc_bus.sel,
+            i_soc_bus_WE = self.soc_bus.we,
+            o_soc_bus_DAT_MOSI = self.soc_bus.dat_w,
+            o_soc_bus_DAT_MISO = self.soc_bus.dat_r,
+            o_soc_bus_ACK = self.soc_bus.ack,
 
             i_qsfp_refclk_p = pads_clock.p,
             i_qsfp_refclk_n = pads_clock.n,

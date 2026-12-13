@@ -23,13 +23,13 @@ class BaseSoC(SoCCore):
         dpu = DPU(path, platform, pads_serdes, pads_clock, pads_pcie)
         self.add_module(name=name, module=dpu)
 
-        drp_region = self.bus.add_region(f"{name}_drp", SoCRegion(
+        region = self.bus.add_region(f"{name}", SoCRegion(
             origin = None,
-            size   = 1024 * 4 * 16,  # 10-bit addr * 32-bit databus * 16 channels
+            size   = 65536 * 4,  # 16-bit addr * 32-bit databus
             linker = False,
             cached = False,
         ))
-        self.bus.add_slave(name=f"{name}_drp", slave=dpu.drp_bus, region=drp_region)
+        self.bus.add_slave(name=f"{name}", slave=dpu.soc_bus, region=region)
 
         self.dma_bus.add_master(master=dpu.dma_bus)
 

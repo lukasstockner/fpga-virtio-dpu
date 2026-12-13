@@ -313,18 +313,6 @@ case class PcieRCDescriptor() extends Bundle {
   val reserved4 = Bool()
 }
 
-case class Drp() extends Bundle {
-  val clk =in port Bool()
-  val rdy = out port Bool()
-  val en = in port Bool()
-  val we = in port Bool()
-  val addr = in port Bits(10 bits)
-  val _do = out port Bits(16 bits)
-  val di = in port Bits(16 bits)
-
-  _do.setPartialName("do")
-}
-
 case class PCIE4C() extends BlackBox {
   val io = new Bundle {
     val pci_exp_txn = out port Bits(4 bits)

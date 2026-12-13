@@ -2,6 +2,7 @@ package spinalhdl.nicport
 
 import spinalhdl._
 import spinalhdl.ip._
+import spinalhdl.WishboneUtils._
 
 import spinal.core._
 import spinal.lib._
@@ -63,7 +64,7 @@ case class Lane(ident: String, cdRx: ClockDomain, cdTx: ClockDomain, cdSys: Cloc
 
     // Debug
     val loopback = in port Bool()  // Async
-    val drp = slave(bus.wishbone.Wishbone(10, 16))  // Synchronous to cdSys
+    val drp = slave(bus.wishbone.Wishbone(16, 32))  // Synchronous to cdSys
 
     // Eye scan commands (sync. to cdSys)
     val eye_poll = in port Bool()
@@ -142,26 +143,14 @@ case class Lane(ident: String, cdRx: ClockDomain, cdTx: ClockDomain, cdSys: Cloc
   gty.io.gtrxresetsel_in := False
 
   // DRP
-  val cdLane = this.clockDomain
-  cdSys {
-    val bridge = DrpBridge(cdLane, 10, 16)
+  val cdDrp = this.clockDomain
+  val drp_bridge = DrpBridge()
+  drp_bridge.io.wishbone << io.drp.adapt(drp_bridge.config, true, true).cc(cdSys, cdDrp)
+  drp_bridge.io.drp <> gty.io.drp
+  gty.io.drpclk_in := cdDrp.readClockWire
 
-    bridge.io.wishbone <> io.drp
-
-    bridge.io.drprdy <> gty.io.drprdy_out
-    bridge.io.drpen <> gty.io.drpen_in
-    bridge.io.drpwe <> gty.io.drpwe_in
-    bridge.io.drpaddr <> gty.io.drpaddr_in
-    bridge.io.drpdo <> gty.io.drpdo_out
-    bridge.io.drpdi <> gty.io.drpdi_in
-
-    gty.io.drpclk_in := cdLane.readClockWire
-
-    bridge.io.poll_active := io.eye_poll
-    bridge.io.poll_addr := U"10'x253"
-    // Check the eye state, pulse output if done
-    io.eye_poll_done := bridge.io.poll_valid && bridge.io.wishbone.DAT_MISO(0)
-  }
+  // TODO: Restore eye poll logic
+  io.eye_poll_done := False
 
   this.definitionName = "Lane" + ident.toUpperCase()
 }

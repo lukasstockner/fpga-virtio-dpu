@@ -1,5 +1,7 @@
 package spinalhdl.ip
 
+import spinalhdl.Drp
+
 import spinal.core._
 import spinal.lib._
 
@@ -28,12 +30,8 @@ case class GTY(module: String, rxClk: ClockDomain, txClk: ClockDomain)
     val gtwiz_reset = GTYResets()
 
     val drpclk_in = in port Bool()
-    val drpen_in = in port Bool()
-    val drpwe_in = in port Bool()
-    val drpaddr_in = in port UInt(10 bits)
-    val drpdi_in = in port Bits(16 bits)
-    val drpdo_out = out port Bits(16 bits)
-    val drprdy_out = out port Bool()
+    val drp = slave(Drp())
+    drp.setNames(true)
 
     val eyescantrigger_in = in port Bool()
     val eyescandataerror_out = out port Bool()

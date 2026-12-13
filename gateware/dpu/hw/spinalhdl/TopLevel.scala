@@ -32,7 +32,7 @@ case class Done() extends Bundle {
 
 case class DPU() extends Component {
   val io = new Bundle {
-    val drp_bus = slave(bus.wishbone.Wishbone(30, 32))
+    val soc_bus = slave(new bus.wishbone.Wishbone(WishboneConfig(16, 32, 4)))
     val lane_clk = in port Bool() // 100Mhz! Re-config GTY and PCIE IP if changed!
 
     val qsfp_refclk = in port DiffPair()
@@ -111,19 +111,14 @@ case class DPU() extends Component {
     device.io.packets_tx >> txPacketBuffer.io.input
   }
 
-  // Mux DRP bus
-  val drpPorts = nicPort.io.drp
-  val drpNativePorts = Vec.fill(drpPorts.length)(new Wishbone(io.drp_bus.config))
-  for (i <- 0 until drpPorts.length) {
-    val adapter = WishboneAdapter(drpNativePorts(i), drpPorts(i), true, true, false)
-  }
-  val mappings = drpNativePorts.zipWithIndex.map({
+  // Mux Wishbone bus
+  val mappings = nicPort.io.drp.zipWithIndex.map({
       case (drp, i) => {
-        (drp, MaskMapping(i * 0x400, 0x3c00))
+        (drp, MaskMapping(i * 0x400, 0xfc00))
       }
-    })
-  val drp = WishboneDecoder(
-    io.drp_bus,
+    }).toList
+  WishboneDecoder(
+    io.soc_bus,
     mappings
   )
 
