@@ -1,5 +1,4 @@
-use core::fmt::Display;
-
+use dpu_fw::HexDump;
 use embedded_hal_async::i2c::I2c as _;
 use log::{debug, error, info, warn};
 
@@ -19,26 +18,12 @@ pub async fn detect_module(i2c: &mut I2c) -> bool {
     }
 }
 
-struct HexDump<'a>(&'a [u8]);
-impl<'a> Display for HexDump<'a> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        for (i, chunk) in self.0.chunks(16).enumerate() {
-            write!(f, "{:04x}  ", 16 * i)?;
-            for byte in chunk {
-                write!(f, " {byte:02x}")?;
-            }
-            write!(f, "\n")?;
-        }
-        Ok(())
-    }
-}
-
 pub async fn dump_module(i2c: &mut I2c) {
     let mut data = [0; 256];
     if let Err(e) = i2c.write_read(SFP_ADDRESS, &[0x0], &mut data).await {
         error!("Error while reading SFP module: {e:?}");
     } else {
-        debug!("SFP module content:\n{}", HexDump(&data));
+        debug!("SFP module content:\n{}", HexDump(&data, 1));
     }
 }
 

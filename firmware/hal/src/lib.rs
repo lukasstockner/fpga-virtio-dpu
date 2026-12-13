@@ -1,12 +1,20 @@
 #![no_std]
+#![feature(exact_div)]
 
 use dpu_pac::Dpu0;
 use embedded_alloc::LlffHeap;
 use embedded_io::Write as _;
 use riscv::interrupt::Interrupt::MachineTimer;
 
-use crate::{eth::Eth, i2c::I2c, interrupt::Plic, uart::Uart};
+use crate::{
+    dpu::{GtyDrp, PcieDrp, Virtio, VirtioDevice},
+    eth::Eth,
+    i2c::I2c,
+    interrupt::Plic,
+    uart::Uart,
+};
 
+pub mod dpu;
 pub mod eth;
 pub mod i2c;
 pub mod interrupt;
@@ -32,6 +40,10 @@ pub struct Platform {
     pub eth: Eth,
     pub qsfp_i2c: I2c,
     pub reset: Reset,
+    pub virtio: Virtio,
+    pub virtio_devices: [VirtioDevice; 8],
+    pub drp_gty: [GtyDrp; 8],
+    pub drp_pcie: PcieDrp,
 }
 
 impl Platform {
@@ -57,6 +69,10 @@ impl Platform {
         let dpu = peripherals.dpu0;
         let eth = Eth::new(peripherals.ethmac, peripherals.ethphy);
         let qsfp_i2c = I2c::new(peripherals.dpu0_i2c, 100000);
+        let virtio = Virtio::new();
+        let virtio_devices = core::array::from_fn(VirtioDevice::new);
+        let drp_gty = core::array::from_fn(GtyDrp::new);
+        let drp_pcie = PcieDrp::new();
 
         // Enable interrupts
         unsafe { riscv::interrupt::enable() };
@@ -71,6 +87,10 @@ impl Platform {
             dpu,
             qsfp_i2c,
             reset,
+            virtio,
+            virtio_devices,
+            drp_gty,
+            drp_pcie,
         }
     }
 }
