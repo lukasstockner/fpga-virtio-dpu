@@ -2,12 +2,13 @@ package spinalhdl.pcie
 
 import spinalhdl._
 import spinalhdl.ip._
+import spinalhdl.WishboneUtils._
 
 import spinal.core._
 import spinal.lib._
 import spinal.lib.bus.amba4.axilite._
 import spinal.lib.bus.amba4.axis._
-import spinal.lib.bus.wishbone.WishboneDecoder
+import spinal.lib.bus.wishbone._
 import spinal.lib.bus.misc.MaskMapping
 
 case class PCIeControl() extends Bundle {
@@ -80,11 +81,15 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
     // Channel to resolve queue numbers to message info
     val vio_message_req = slave Flow (UInt(s.queueBits))
     val vio_message_rsp = master Stream (MessageInfo(s))
+
+    val soc_bus = slave(new Wishbone(WishboneConfig(16, 32, 4)))
   }
 
   val cdPcie = ClockDomain.internal("pcie")
+  val cdDrpCore = ClockDomain.internal("pcie_drp_core")
+  val cdDrpGty = ClockDomain.internal("pcie_drp_gty")
 
-  val ip = cdPcie(new PCIE4C())
+  val ip = cdPcie(new PCIE4C(cdDrpCore, cdDrpGty))
 
   ip.io.pcie_cq.np_req := B"2'b01"
 
@@ -137,8 +142,11 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
 
   // Connect clock domains
   cdPcie.clock := ip.io.user_clk
-  cdPcie.reset := ResetCtrl.asyncAssertSyncDeassert(ip.io.user_reset, cdPcie)
-  ip.io.free_run_clock := io.free_clk
+  ResetCtrl.asyncAssertSyncDeassertDrive(ip.io.user_reset, cdPcie)
+  cdDrpCore.clock := io.free_clk
+  ResetCtrl.asyncAssertSyncDeassertDrive(ip.io.user_reset, cdDrpCore)
+  cdDrpGty.clock := ip.io.ext_ch_gt_drpclk
+  ResetCtrl.asyncAssertSyncDeassertDrive(ip.io.user_reset, cdDrpGty)
 
   // Connect AXI-Stream
   val cqBus = Stream(Fragment(TLP(TLP_CQ_User())))
@@ -197,6 +205,33 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
 
     ip.io.cfg_ext.read_data := space.io.value.payload
     ip.io.cfg_ext.read_data_valid := space.io.value.valid
+  }
+
+  val wishbone_cc = WishboneCC(io.soc_bus.config, ClockDomain.current, cdPcie)
+  wishbone_cc.io.m << io.soc_bus
+  val wishbone = new ClockingArea(cdPcie) {
+    val wb_drp_gty = Vec.fill(4)(new Wishbone(wishbone_cc.c))
+    for (i <- 0 until 4) {
+      val bridge = cdDrpGty(DrpBridge())
+      bridge.io.wishbone << wb_drp_gty(i).adapt(bridge.config, true, true).cc(cdPcie, cdDrpGty)
+      ip.io.ext_ch_gt_drp.connect(i, bridge.io.drp)
+    }
+
+    val wb_drp_core = new Wishbone(wishbone_cc.c)
+    val bridge = cdDrpCore(DrpBridge())
+    bridge.io.wishbone << wb_drp_core.adapt(bridge.config, true, true).cc(cdPcie, cdDrpCore)
+    ip.io.drp <> bridge.io.drp
+
+    WishboneDecoder(
+      wishbone_cc.io.s,
+      List(
+        (wb_drp_core, MaskMapping(0x4000, 0xfc00)),
+        (wb_drp_gty(0), MaskMapping(0x1000, 0xfc00)),
+        (wb_drp_gty(1), MaskMapping(0x1400, 0xfc00)),
+        (wb_drp_gty(2), MaskMapping(0x1800, 0xfc00)),
+        (wb_drp_gty(3), MaskMapping(0x1c00, 0xfc00)),
+      )
+    )
   }
 
   // Virtio

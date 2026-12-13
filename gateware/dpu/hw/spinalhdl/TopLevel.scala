@@ -7,6 +7,7 @@ import spinal.core._
 import spinal.lib._
 import spinal.lib.bus.wishbone._
 import spinal.lib.bus.misc.MaskMapping
+import spinal.lib.bus.misc.OrMapping
 import spinal.lib.bus.amba4.axilite.AxiLite4
 import spinal.core.internals.PhaseDeviceHandler
 import spinal.core.internals.PhaseDeviceDefault
@@ -116,7 +117,7 @@ case class DPU() extends Component {
       case (drp, i) => {
         (drp, MaskMapping(i * 0x400, 0xfc00))
       }
-    }).toList
+    }).toList :+ (pcie.io.soc_bus, OrMapping(List(MaskMapping(0x1000, 0xf000), MaskMapping(0x4000, 0xe000))))
   WishboneDecoder(
     io.soc_bus,
     mappings

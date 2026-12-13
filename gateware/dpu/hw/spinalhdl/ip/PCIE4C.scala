@@ -1,5 +1,7 @@
 package spinalhdl.ip
 
+import spinalhdl.Drp
+
 import spinal.core._
 import spinal.lib._
 
@@ -313,7 +315,7 @@ case class PcieRCDescriptor() extends Bundle {
   val reserved4 = Bool()
 }
 
-case class PCIE4C() extends BlackBox {
+case class PCIE4C(cdDrpCore: ClockDomain, cdDrpGty: ClockDomain) extends BlackBox {
   val io = new Bundle {
     val pci_exp_txn = out port Bits(4 bits)
     val pci_exp_txp = out port Bits(4 bits)
@@ -329,8 +331,6 @@ case class PCIE4C() extends BlackBox {
     val user_lnk_up = out port Bool()
 
     val phy_rdy_out = out port Bool()
-
-    val free_run_clock = in port Bool()
 
     // Incoming requests from the link.
     val m_axis_cq = master(PcieAxiStream(TLP_CQ_User()))
@@ -358,6 +358,13 @@ case class PCIE4C() extends BlackBox {
     val cfg_ext = PcieCfgExt()
 
     val cfg_interrupt = PcieInterrupt()
+
+    val drp_clk = in port Bool()
+    val drp = slave(Drp())
+
+    val ext_ch_gt_drpclk = out port Bool()
+    val ext_ch_gt_drp = slave(Drp(4))
+    ext_ch_gt_drp.setNames(false)
   }
 
   ClockDomainTag(this.clockDomain)(
@@ -375,6 +382,10 @@ case class PCIE4C() extends BlackBox {
     io.cfg_ext,
     io.cfg_interrupt,
   )
+
+  mapClockDomain(cdDrpCore, io.drp_clk)
+  ClockDomainTag(cdDrpCore)(io.drp)
+  ClockDomainTag(cdDrpGty)(io.ext_ch_gt_drp)
 
   noIoPrefix()
   setBlackBoxName("pcie")

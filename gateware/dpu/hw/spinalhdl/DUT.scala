@@ -35,6 +35,12 @@ case class DUT() extends Component {
   pcie.io.commands <> io.commands.pcie
   pcie.io.control <> io.control.pcie
 
+  pcie.io.soc_bus.ADR := 0
+  pcie.io.soc_bus.CYC := False
+  pcie.io.soc_bus.STB := False
+  pcie.io.soc_bus.DAT_MOSI := 0
+  pcie.io.soc_bus.WE := False
+
   pcie.io.dmaBus.aw.ready := True
   pcie.io.dmaBus.w.ready := True
   pcie.io.dmaBus.b.payload.assignDontCare()
