@@ -13,7 +13,7 @@ embedded-io = "0.7.1"
 embedded-io-async = "0.7.0"
 riscv = "0.16.0"
 critical-section = "1.2.0"
-embassy-sync = "0.8.0"
+embassy-sync = "0.9.0"
 embassy-time = "0.5.1"
 embassy-futures = "0.1.2"
 log = "0.4.29"
@@ -33,8 +33,9 @@ critical-section.workspace = true
 embassy-executor = { version = "0.10.0", features = ["platform-riscv32", "log", "executor-thread"] }
 embassy-futures.workspace = true
 embassy-time.workspace = true
-embassy-net = { version = "0.9.1", features = ["dhcpv4", "log", "tcp"] }
+embassy-net = { version = "0.9.1", features = ["alloc", "dhcpv4", "log", "tcp"] }
 static_cell.workspace = true
 bitpiece = "2.6.0"
 futures = { version = "0.3.34", default-features = false, features = ["alloc", "async-await"] }
 itertools = { version = "0.15.0", default-features = false, features = ["use_alloc"] }
+smoltcp = { version = "0.13.1", default-features = false }

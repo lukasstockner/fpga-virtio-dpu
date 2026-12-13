@@ -1,6 +1,7 @@
 use dpu_hal::eth::State;
 use embassy_executor::Spawner;
-use embassy_net::{Stack, StackResources};
+use embassy_net::{DhcpConfig, Stack, StackResources};
+use smoltcp::time::Duration;
 use static_cell::StaticCell;
 
 static ETH_STATE: StaticCell<State> = StaticCell::new();
@@ -22,7 +23,10 @@ pub async fn setup(spawner: &Spawner, eth: dpu_hal::eth::Eth) -> Stack<'static> 
     let (eth_driver, eth_device) = dpu_hal::eth::Driver::build(eth, state);
     spawner.spawn(eth_task(eth_driver).unwrap());
 
-    let net_config = embassy_net::Config::dhcpv4(Default::default());
+    let mut dhcp_config = DhcpConfig::default();
+    dhcp_config.retry_config.discover_timeout = Duration::from_secs(1);
+    dhcp_config.retry_config.initial_request_timeout = Duration::from_secs(1);
+    let net_config = embassy_net::Config::dhcpv4(dhcp_config);
     let resources = NET_RESOURCES.init(StackResources::<16>::new());
     let (net, runner) = embassy_net::new(eth_device, net_config, resources, 0);
     spawner.spawn(net_task(runner).unwrap());

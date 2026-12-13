@@ -22,7 +22,7 @@ embassy-sync.workspace = true
 embassy-time.workspace = true
 embassy-time-driver = { version = "0.2.2", features = ["tick-hz-300_000_000"] }
 embassy-time-queue-utils = "0.3.2"
-embassy-net-driver-channel = "0.2.0"
+embassy-net-driver-channel = "0.4.0"
 
 embedded-alloc = "0.7.0"
 
