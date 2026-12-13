@@ -240,11 +240,14 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
     bridge.io.wishbone << wb_drp_core.adapt(bridge.config, true, true).cc(cdPcie, cdDrpCore)
     ip.io.drp <> bridge.io.drp
 
+    val wb_virtio = new Wishbone(wishbone_cc.c)
+
     WishboneDecoder(
       wishbone_cc.io.s,
       List(
         (wb_drp_core, MaskMapping(0x4000, 0xfc00)),
         (wb_bus, MaskMapping(0x4400, 0xff00)),
+        (wb_virtio, MaskMapping(0x5000, 0xf000)),
         (wb_drp_gty(0), MaskMapping(0x1000, 0xfc00)),
         (wb_drp_gty(1), MaskMapping(0x1400, 0xfc00)),
         (wb_drp_gty(2), MaskMapping(0x1800, 0xfc00)),
@@ -272,6 +275,7 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
     config.io.queue_info_rsp >> queues.io.queue_info_rsp
     config.io.queue_kick >> queues.io.queue_kick
     config.io.queue_reset >> queues.io.queue_reset
+    config.io.soc_bus << wishbone.wb_virtio
 
     val reset_vf = Counter(252)
     ip.io.cfg.vf_flr_func_num := reset_vf.value + 4

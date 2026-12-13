@@ -19,27 +19,8 @@ case class VirtioQueueInfo() extends Bundle {
 }
 
 case class VirtioFunctionConfig(s: Settings) extends Bundle {
-  val device_features = Vec(
-    // VIRTIO_NET_F_MTU(3)
-    // VIRTIO_NET_F_MAC (5)
-    // VIRTIO_NET_F_STATUS (16)
-    /* Reg(Bits(32 bits)) init */ B"32'b10000000000101000",
-    // VIRTIO_F_VERSION_1(32)
-    // VIRTIO_F_ACCESS_PLATFORM(33)
-    // VIRTIO_F_RING_PACKED(34)
-    // VIRTIO_F_IN_ORDER(35)
-    // VIRTIO_F_ORDER_PLATFORM(36)
-    // VIRTIO_F_SR_IOV(37)
-    // VIRTIO_F_NOTIFICATION_DATA(38)
-    // VIRTIO_NET_F_SPEED_DUPLEX(63)
-    /* Reg(Bits(32 bits)) init */ B"32'b10000000000000000000000001111111",
-  )
-  val mandatory_features = Vec(
-    // VIRTIO_F_VERSION_1(32)
-    // VIRTIO_F_RING_PACKED(34)
-    /* Reg(Bits(32 bits)) init */ B"32'b0",
-    /* Reg(Bits(32 bits)) init */ B"32'b101",
-  )
+  val device_features = Vec.fill(2)(Reg(Bits(32 bits)))
+  val mandatory_features = Vec.fill(2)(Reg(Bits(32 bits)))
 
   // Holds which device/driver feature range is currently exposed to the driver.
   // Only 0 and 1 are valid, but we hold the full 32-bit value just in case.
@@ -53,7 +34,7 @@ case class VirtioFunctionConfig(s: Settings) extends Bundle {
   val features_valid = (driver_features & mandatory_features) === mandatory_features
 
   // How many queues the function has (read-only for driver).
-  val num_queues = Reg(UInt(16 bits)) init 2
+  val num_queues = Reg(UInt(16 bits))
 
   // The current status of the device.
   val device_status = Reg(Bits(8 bits)) init 0
@@ -67,13 +48,11 @@ case class VirtioFunctionConfig(s: Settings) extends Bundle {
   val queue_select = Reg(UInt(16 bits)) init 0
 
   // Offset into the global queue list (not exposed to the driver).
-  val queue_offset = Reg(UInt(s.queueBits)) init 0
+  val queue_offset = Reg(UInt(s.queueBits))
   // Global index of the selected queue.
   val selected_queue = queue_offset + queue_select.resize(s.queueBits)
   // Whether the selected queue is valid.
   val queue_select_valid = queue_select < num_queues
-
-  val reset_pending = Reg(Bool) init True
 }
 
 case class VirtioQueueConfig(s: Settings) extends Bundle {
@@ -95,27 +74,65 @@ case class VirtioConfig(s: Settings) extends Component {
 
     val func_reset = slave Stream (UInt(s.funcBits))
     val queue_reset = master Stream (UInt(s.queueBits))
+
+    val soc_bus = slave(new Wishbone(WishboneConfig(12, 32, 4)))
   }
 
   io.queue_kick.setIdle()
   io.queue_reset.setIdle()
 
+  val soc_bus = WishboneSlaveFactory(io.soc_bus)
+
   // Contains the device configuration of each function.
   val function_infos = Vec.fill(s.numFunctions)(VirtioFunctionConfig(s))
-  for (i <- 0 until s.numFunctions) {
-    // TODO
-    function_infos(i).num_queues := 2
-    function_infos(i).queue_offset := U(2*i)
+  val function_reset_pending = Reg(Bits(s.numFunctions bits))
+  function_reset_pending init ((1 << s.numFunctions) - 1)
+  function_infos.zipWithIndex.foreach {
+    case (info, idx) => {
+      info.num_queues init 2
+      info.queue_offset init U(2*idx)
+
+      // VIRTIO_NET_F_MTU(3)
+      // VIRTIO_NET_F_MAC (5)
+      // VIRTIO_NET_F_STATUS (16)
+      info.device_features(0) init B"32'b10000000000101000"
+      // VIRTIO_F_VERSION_1(32)
+      // VIRTIO_F_ACCESS_PLATFORM(33)
+      // VIRTIO_F_RING_PACKED(34)
+      // VIRTIO_F_IN_ORDER(35)
+      // VIRTIO_F_ORDER_PLATFORM(36)
+      // VIRTIO_F_SR_IOV(37)
+      // VIRTIO_F_NOTIFICATION_DATA(38)
+      // VIRTIO_NET_F_SPEED_DUPLEX(63)
+      info.device_features(1) init B"32'b10000000000000000000000001111111"
+      info.mandatory_features(0) init B"32'b0"
+      // VIRTIO_F_VERSION_1(32)
+      // VIRTIO_F_RING_PACKED(34)
+      info.mandatory_features(1) init B"32'b101"
+
+      soc_bus.readAndWrite(address = 64*idx + 0, that = info.device_features(0))
+      soc_bus.readAndWrite(address = 64*idx + 4, that = info.device_features(1))
+      soc_bus.readAndWrite(address = 64*idx + 8, that = info.mandatory_features(0))
+      soc_bus.readAndWrite(address = 64*idx + 12, that = info.mandatory_features(1))
+      soc_bus.readAndWrite(address = 64*idx + 16, that = info.driver_features(0))
+      soc_bus.readAndWrite(address = 64*idx + 20, that = info.driver_features(1))
+      soc_bus.readAndWrite(address = 64*idx + 24, that = info.num_queues)
+      soc_bus.readAndWrite(address = 64*idx + 24, that = info.queue_offset, bitOffset = 16)
+      soc_bus.readAndWrite(address = 64*idx + 28, that = info.device_status)
+      soc_bus.readAndWrite(address = 64*idx + 28, that = info.config_generation, bitOffset = 8)
+      soc_bus.readAndWrite(address = 64*idx + 28, that = info.config_msix_vector, bitOffset = 16)
+    }
   }
+  soc_bus.printDataModel()
 
   // Mark functions for reset when requested, wait until done.
   val waitingForReset = Reg(Bool) init False setWhen(io.func_reset.valid) clearWhen(io.func_reset.ready)
   val funcBeingReset = Reg(UInt(s.funcBits))
   when (io.func_reset.valid && !waitingForReset) {
     funcBeingReset := io.func_reset.payload
-    function_infos(io.func_reset.payload).reset_pending := True
+    function_reset_pending(io.func_reset.payload) := True
   }
-  io.func_reset.ready := waitingForReset && !function_infos(funcBeingReset).reset_pending
+  io.func_reset.ready := waitingForReset && !function_reset_pending(funcBeingReset)
 
   // Note on the timing here:
   // The reads are synchronous, so it takes a clock cycle for newly written data to appear, or for the
@@ -246,7 +263,7 @@ case class VirtioConfig(s: Settings) extends Component {
       } elsewhen (field === 5 && io.bus.SEL(0)) {
         when (io.bus.DAT_MOSI(7 downto 0) === B(0)) {
           funcInfo.device_status := B"8'x40"
-          funcInfo.reset_pending := True
+          function_reset_pending(function.resize(s.funcBits)) := True
         } otherwise {
           funcInfo.device_status := io.bus.DAT_MOSI(7 downto 0)
         }
@@ -310,9 +327,8 @@ case class VirtioConfig(s: Settings) extends Component {
     val func = Reg(UInt(s.funcBits))
     val idle: State = new State with EntryPoint {
       whenIsActive {
-        val pending = function_infos.map(_.reset_pending)
-        when (pending.orR) {
-          func := OHToUInt(OHMasking.first(pending))
+        when (function_reset_pending.orR) {
+          func := OHToUInt(OHMasking.first(function_reset_pending))
           goto(resetFunc)
         }
       }
@@ -326,7 +342,7 @@ case class VirtioConfig(s: Settings) extends Component {
         function_infos(func).device_status := B"8'x40"
         function_infos(func).config_msix_vector := U"16'xFFFF"
         function_infos(func).queue_select := U"16'd0"
-        function_infos(func).reset_pending := True
+        function_reset_pending(func) := True
         queue := function_infos(func).queue_offset
         goto(resetQueueInfo)
       }
@@ -359,7 +375,7 @@ case class VirtioConfig(s: Settings) extends Component {
           when (nextQueue === function_infos(func).queue_offset + function_infos(func).num_queues.resize(s.queueBits)) {
             // We're done.
             function_infos(func).device_status := B"8'x00"
-            function_infos(func).reset_pending := False
+            function_reset_pending(func) := False
             goto(idle)
           } otherwise {
             queue := nextQueue
