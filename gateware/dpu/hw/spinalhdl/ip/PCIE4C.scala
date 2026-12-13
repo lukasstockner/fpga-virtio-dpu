@@ -115,6 +115,16 @@ case class PcieCfg() extends Bundle {
     val vf_flr_in_process = out port Bits(252 bits)
     val vf_flr_func_num = in port UInt(8 bits)
     val vf_flr_done = in port Bool()
+
+    val subsys_vend_id = in port Bits(16 bits)
+    val vend_id = in port Bits(16 bits)
+    val dev_id_pf = in port Vec.fill(4)(Bits(16 bits))
+    val rev_id_pf = in port Vec.fill(4)(Bits(8 bits))
+    val subsys_id_pf = in port Vec.fill(4)(Bits(16 bits))
+
+    dev_id_pf.zipWithIndex.foreach{case (s, i) => s.setCompositeName(this, s"dev_id_pf$i")}
+    rev_id_pf.zipWithIndex.foreach{case (s, i) => s.setCompositeName(this, s"rev_id_pf$i")}
+    subsys_id_pf.zipWithIndex.foreach{case (s, i) => s.setCompositeName(this, s"subsys_id_pf$i")}
 }
 
 case class PcieAxiStream[T <: Data](userType: HardType[T]) extends Bundle with IMasterSlave {

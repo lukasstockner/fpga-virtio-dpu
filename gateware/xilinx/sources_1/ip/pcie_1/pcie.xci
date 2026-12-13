@@ -524,7 +524,7 @@
         "copy_pf0": [ { "value": "false", "value_src": "user", "resolve_type": "user", "usage": "all" } ],
         "copy_sriov_pf0": [ { "value": "true", "resolve_type": "user", "usage": "all" } ],
         "cfg_pm_if": [ { "value": "false", "value_src": "user", "resolve_type": "user", "format": "bool", "usage": "all" } ],
-        "pcie_id_if": [ { "value": "false", "resolve_type": "user", "format": "bool", "usage": "all" } ],
+        "pcie_id_if": [ { "value": "true", "value_src": "user", "resolve_type": "user", "format": "bool", "usage": "all" } ],
         "PL_DISABLE_LANE_REVERSAL": [ { "value": "TRUE", "resolve_type": "user", "format": "bool", "usage": "all" } ],
         "MSI_X_OPTIONS": [ { "value": "MSI-X_External", "value_src": "user", "resolve_type": "user", "usage": "all" } ],
         "completer_model": [ { "value": "false", "resolve_type": "user", "format": "bool", "usage": "all" } ],
@@ -998,7 +998,7 @@
         "CFG_TX_MSG_IF": [ { "value": "FALSE", "resolve_type": "generated", "usage": "all" } ],
         "CFG_CTL_IF": [ { "value": "TRUE", "resolve_type": "generated", "usage": "all" } ],
         "CFG_PM_IF": [ { "value": "FALSE", "resolve_type": "generated", "usage": "all" } ],
-        "PCIE_ID_IF": [ { "value": "FALSE", "resolve_type": "generated", "usage": "all" } ],
+        "PCIE_ID_IF": [ { "value": "TRUE", "resolve_type": "generated", "usage": "all" } ],
         "MSI_EN": [ { "value": "FALSE", "resolve_type": "generated", "usage": "all" } ],
         "MSIX_EN": [ { "value": "TRUE", "resolve_type": "generated", "usage": "all" } ],
         "PCIE4_DRP": [ { "value": "TRUE", "resolve_type": "generated", "usage": "all" } ],
@@ -1317,6 +1317,20 @@
         "cfg_ds_port_number": [ { "direction": "in", "size_left": "7", "size_right": "0", "driver_value": "0" } ],
         "cfg_ds_bus_number": [ { "direction": "in", "size_left": "7", "size_right": "0", "driver_value": "0" } ],
         "cfg_ds_device_number": [ { "direction": "in", "size_left": "4", "size_right": "0", "driver_value": "0" } ],
+        "cfg_subsys_vend_id": [ { "direction": "in", "size_left": "15", "size_right": "0", "driver_value": "0xDEAD" } ],
+        "cfg_dev_id_pf0": [ { "direction": "in", "size_left": "15", "size_right": "0", "driver_value": "0x1041" } ],
+        "cfg_dev_id_pf1": [ { "direction": "in", "size_left": "15", "size_right": "0", "driver_value": "0x1041" } ],
+        "cfg_dev_id_pf2": [ { "direction": "in", "size_left": "15", "size_right": "0", "driver_value": "0x1041" } ],
+        "cfg_dev_id_pf3": [ { "direction": "in", "size_left": "15", "size_right": "0", "driver_value": "0x1042" } ],
+        "cfg_vend_id": [ { "direction": "in", "size_left": "15", "size_right": "0", "driver_value": "0x1AF4" } ],
+        "cfg_rev_id_pf0": [ { "direction": "in", "size_left": "7", "size_right": "0", "driver_value": "0x01" } ],
+        "cfg_rev_id_pf1": [ { "direction": "in", "size_left": "7", "size_right": "0", "driver_value": "0x01" } ],
+        "cfg_rev_id_pf2": [ { "direction": "in", "size_left": "7", "size_right": "0", "driver_value": "0x01" } ],
+        "cfg_rev_id_pf3": [ { "direction": "in", "size_left": "7", "size_right": "0", "driver_value": "0x01" } ],
+        "cfg_subsys_id_pf0": [ { "direction": "in", "size_left": "15", "size_right": "0", "driver_value": "0xBEEF" } ],
+        "cfg_subsys_id_pf1": [ { "direction": "in", "size_left": "15", "size_right": "0", "driver_value": "0xBEEF" } ],
+        "cfg_subsys_id_pf2": [ { "direction": "in", "size_left": "15", "size_right": "0", "driver_value": "0xBEEF" } ],
+        "cfg_subsys_id_pf3": [ { "direction": "in", "size_left": "15", "size_right": "0", "driver_value": "0xBEEF" } ],
         "sys_clk": [ { "direction": "in", "driver_value": "0" } ],
         "sys_clk_gt": [ { "direction": "in", "driver_value": "0" } ],
         "sys_reset": [ { "direction": "in", "driver_value": "0" } ],
@@ -1571,6 +1585,55 @@
             "vf_flr_done": [ { "physical_name": "cfg_vf_flr_done" } ],
             "vf_flr_func_num": [ { "physical_name": "cfg_vf_flr_func_num" } ],
             "vf_flr_in_process": [ { "physical_name": "cfg_vf_flr_in_process" } ]
+          }
+        },
+        "pcie4_pcie_id": {
+          "vlnv": "xilinx.com:display_pcie4:pcie4_pcie_id:1.0",
+          "abstraction_type": "xilinx.com:display_pcie4:pcie4_pcie_id_rtl:1.0",
+          "mode": "slave",
+          "port_maps": {
+            "subsys_vend_id": [ { "physical_name": "cfg_subsys_vend_id" } ],
+            "vend_id": [ { "physical_name": "cfg_vend_id" } ]
+          }
+        },
+        "pcie4_pcie_id_pf0": {
+          "vlnv": "xilinx.com:display_pcie4:pcie4_pcie_id:1.0",
+          "abstraction_type": "xilinx.com:display_pcie4:pcie4_pcie_id_rtl:1.0",
+          "mode": "slave",
+          "port_maps": {
+            "dev_id_pf0": [ { "physical_name": "cfg_dev_id_pf0" } ],
+            "rev_id_pf0": [ { "physical_name": "cfg_rev_id_pf0" } ],
+            "subsys_id_pf0": [ { "physical_name": "cfg_subsys_id_pf0" } ]
+          }
+        },
+        "pcie4_pcie_id_pf1": {
+          "vlnv": "xilinx.com:display_pcie4:pcie4_pcie_id:1.0",
+          "abstraction_type": "xilinx.com:display_pcie4:pcie4_pcie_id_rtl:1.0",
+          "mode": "slave",
+          "port_maps": {
+            "dev_id_pf1": [ { "physical_name": "cfg_dev_id_pf1" } ],
+            "rev_id_pf1": [ { "physical_name": "cfg_rev_id_pf1" } ],
+            "subsys_id_pf1": [ { "physical_name": "cfg_subsys_id_pf1" } ]
+          }
+        },
+        "pcie4_pcie_id_pf2": {
+          "vlnv": "xilinx.com:display_pcie4:pcie4_pcie_id:1.0",
+          "abstraction_type": "xilinx.com:display_pcie4:pcie4_pcie_id_rtl:1.0",
+          "mode": "slave",
+          "port_maps": {
+            "dev_id_pf2": [ { "physical_name": "cfg_dev_id_pf2" } ],
+            "rev_id_pf2": [ { "physical_name": "cfg_rev_id_pf2" } ],
+            "subsys_id_pf2": [ { "physical_name": "cfg_subsys_id_pf2" } ]
+          }
+        },
+        "pcie4_pcie_id_pf3": {
+          "vlnv": "xilinx.com:display_pcie4:pcie4_pcie_id:1.0",
+          "abstraction_type": "xilinx.com:display_pcie4:pcie4_pcie_id_rtl:1.0",
+          "mode": "slave",
+          "port_maps": {
+            "dev_id_pf3": [ { "physical_name": "cfg_dev_id_pf3" } ],
+            "rev_id_pf3": [ { "physical_name": "cfg_rev_id_pf3" } ],
+            "subsys_id_pf3": [ { "physical_name": "cfg_subsys_id_pf3" } ]
           }
         },
         "pcie4_cfg_status": {

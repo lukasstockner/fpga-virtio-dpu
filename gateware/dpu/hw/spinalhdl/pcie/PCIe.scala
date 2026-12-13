@@ -220,6 +220,14 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
     bus.read(address = 12, bitOffset = 0,  that = U(s.queueSize, 16 bits))
     bus.read(address = 12, bitOffset = 16, that = U(s.msiXVectors, 16 bits))
 
+    ip.io.cfg.vend_id := bus.createReadAndWrite(address = 16, bitOffset = 0, dataType = Bits(16 bits)) init 0x1AF4
+    ip.io.cfg.subsys_vend_id := bus.createReadAndWrite(address = 16, bitOffset = 16, dataType = Bits(16 bits)) init 0x0000
+    for (i <- 0 until 4) {
+      ip.io.cfg.dev_id_pf(i) := bus.createReadAndWrite(address = 20 + 4*i, bitOffset = 0, dataType = Bits(16 bits)) init 0x1041
+      ip.io.cfg.subsys_id_pf(i) := bus.createReadAndWrite(address = 20 + 4*i, bitOffset = 16, dataType = Bits(16 bits)) init 0x0000
+      ip.io.cfg.rev_id_pf(i) := bus.createReadAndWrite(address = 36, bitOffset = 8*i, dataType = Bits(8 bits)) init 0x01
+    }
+
     val wb_drp_gty = Vec.fill(4)(new Wishbone(wishbone_cc.c))
     for (i <- 0 until 4) {
       val bridge = cdDrpGty(DrpBridge())
