@@ -8,7 +8,7 @@ import spinal.lib._
 import spinal.lib.bus.wishbone._
 import spinal.lib.bus.misc.MaskMapping
 import spinal.lib.bus.misc.OrMapping
-import spinal.lib.bus.amba4.axilite.AxiLite4
+import spinal.lib.bus.amba4.axilite._
 import spinal.core.internals.PhaseDeviceHandler
 import spinal.core.internals.PhaseDeviceDefault
 
@@ -45,7 +45,7 @@ case class DPU() extends Component {
     val pcie_tx = out port Vec.fill(4)(DiffPair())
     val pcie_reset_n = in port Bool()
 
-    val dma_bus = master(AxiLite4(32, 32))
+    val dma_bus = master(AxiLite4SpecRenamer(AxiLite4(32, 32)))
 
     val status = out port Status()
     val counters = out port NICPortCounters()
