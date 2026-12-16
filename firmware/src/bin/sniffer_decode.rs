@@ -1,10 +1,10 @@
-use dpu_fw::pcie::decode::Operation;
+#![feature(debug_closure_helpers)]
+use dpu_fw::pcie::decode::{Operation, PayloadExt};
 
 use log::{info, warn};
 use std::fmt::Debug;
 
 #[bitpiece::bitpiece(16, all)]
-#[derive(Debug)]
 struct VirtDescriptorFlags {
     next: bool,
     write: bool,
@@ -15,13 +15,24 @@ struct VirtDescriptorFlags {
     used: bool,
 }
 
+impl Debug for VirtDescriptorFlagsFields {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VirtDescriptorFlagsFields")
+            .field("next", &self.next)
+            .field("write", &self.write)
+            .field("indirect", &self.indirect)
+            .field("avail", &self.avail)
+            .field("used", &self.used)
+            .finish()
+    }
+}
+
 #[repr(C)]
-#[derive(Debug)]
 struct VirtDescriptor {
     addr: u64,
     len: u32,
     id: u16,
-    flags: VirtDescriptorFlagsFields,
+    flags: VirtDescriptorFlags,
 }
 
 impl VirtDescriptor {
@@ -32,20 +43,58 @@ impl VirtDescriptor {
             id: u16::from_le_bytes(value[12..14].try_into().unwrap()),
             flags: VirtDescriptorFlags::from_bits(u16::from_le_bytes(
                 value[14..16].try_into().unwrap(),
-            ))
-            .to_fields(),
+            )),
         }
     }
 }
 
-pub fn decode_op(op: Operation) {
-    match op {
+impl Debug for VirtDescriptor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VirtDescriptor")
+            .field_with("addr", |w| write!(w, "{:016x}", &self.addr))
+            .field("len", &self.len)
+            .field("id", &self.id)
+            .field("flags", &self.flags.to_fields())
+            .finish()
+    }
+}
+
+fn virtio_config_info(payload: &[u8], addr: u64) -> String {
+    match addr {
+        0 => format!("selected device features: {}", payload.u32()),
+        4 => format!("device features: {:08x}", payload.u32()),
+        8 => format!("selected driver features: {}", payload.u32()),
+        12 => format!("driver features: {:08x}", payload.u32()),
+        16 => format!("common MSI-X: {:04x}", payload.u16()),
+        18 => format!("queue count: {}", payload.u16()),
+        20 => format!("device status: {:08b}", payload.u8()),
+        21 => format!("config generation: {:08b}", payload.u8()),
+        22 => format!("selected queue: {}", payload.u16()),
+        24 => format!("queue size: {}", payload.u16()),
+        26 => format!("queue MSI-X: {:04x}", payload.u16()),
+        28 => format!("queue enable: {}", payload.u16()),
+        30 => format!("queue notify offset: {}", payload.u16()),
+        32 => format!("queue desc lower: {:08x}", payload.u32()),
+        36 => format!("queue desc upper: {:08x}", payload.u32()),
+        40 => format!("queue driver lower: {:08x}", payload.u32()),
+        44 => format!("queue driver upper: {:08x}", payload.u32()),
+        48 => format!("queue device lower: {:08x}", payload.u32()),
+        52 => format!("queue device upper: {:08x}", payload.u32()),
+        idx if (0x3000..0x4000).contains(&idx) => {
+            format!("Config Space {:03x}: {:?}", idx - 0x3000, payload)
+        }
+        other => format!("unknown field {other}: {:?}", payload),
+    }
+}
+
+pub fn decode_op(op: &Operation) {
+    match &op {
         Operation::BarWrite(op) if op.bar == 2 && op.address_in_bar & 0x3fff == 0x1000 => {
             info!(
                 "{:012}  Kick Func{} Queue{}",
                 op.time,
                 op.function,
-                u16::from_le_bytes(op.payload.try_into().unwrap())
+                op.payload.u16()
             );
         }
         Operation::DmaWrite(op) if op.tag == 4 => {
@@ -53,7 +102,7 @@ pub fn decode_op(op: Operation) {
                 "{:012}  MSI-X Func{} Vec{}",
                 op.time,
                 op.function,
-                u32::from_le_bytes(op.payload.try_into().unwrap())
+                op.payload.u32()
             );
         }
         Operation::DmaWrite(op) if op.tag == 3 => {
@@ -101,6 +150,29 @@ pub fn decode_op(op: Operation) {
                     .collect::<String>()
             );
         }
+        Operation::BarRead(op) if op.bar == 2 => {
+            info!(
+                "{:012}  Query Func{} {}",
+                op.req_time,
+                op.function,
+                virtio_config_info(&op.payload, op.address_in_bar)
+            );
+        }
+        Operation::BarRead(read) if read.bar == 1 => info!(
+            "{:012}  Interrupt Cfg Read Func{}",
+            read.req_time, read.function
+        ),
+        Operation::BarWrite(op) if op.bar == 2 => {
+            info!(
+                "{:012}  Set Func{} {}",
+                op.time,
+                op.function,
+                virtio_config_info(&op.payload, op.address_in_bar)
+            );
+        }
+        Operation::BarWrite(op) if op.bar == 1 => {
+            info!("{:012}  Interrupt Cfg Write Func{}", op.time, op.function)
+        }
         op => warn!("Missing decode for {op:?}"),
     }
 }
@@ -128,5 +200,5 @@ pub fn main() {
         .0
         .iter()
         .map(|p| unsafe { core::mem::transmute(*p) });
-    Operation::decode(pkts).into_iter().for_each(decode_op);
+    Operation::decode(pkts).iter().for_each(decode_op);
 }

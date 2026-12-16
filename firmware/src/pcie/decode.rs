@@ -472,4 +472,45 @@ impl Operation {
 
         operations
     }
+
+    pub fn timestamp(&self) -> u64 {
+        match self {
+            Operation::BarRead(op) => op.req_time,
+            Operation::BarWrite(op) => op.time,
+            Operation::DmaRead(op) => op.req_time,
+            Operation::DmaWrite(op) => op.time,
+            Operation::Other(op) => op.time,
+        }
+    }
+
+    pub fn payload(&self) -> &[u8] {
+        match self {
+            Operation::BarRead(op) => &op.payload,
+            Operation::BarWrite(op) => &op.payload,
+            Operation::DmaRead(op) => &op.payload,
+            Operation::DmaWrite(op) => &op.payload,
+            Operation::Other(op) => &op.payload,
+        }
+    }
+}
+
+pub trait PayloadExt {
+    fn u8(&self) -> u8;
+    fn u16(&self) -> u16;
+    fn u32(&self) -> u32;
+}
+
+impl PayloadExt for [u8] {
+    fn u8(&self) -> u8 {
+        assert_eq!(self.len(), 1);
+        self[0]
+    }
+
+    fn u16(&self) -> u16 {
+        u16::from_le_bytes(self.try_into().unwrap())
+    }
+
+    fn u32(&self) -> u32 {
+        u32::from_le_bytes(self.try_into().unwrap())
+    }
 }
