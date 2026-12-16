@@ -11,6 +11,7 @@ use crate::{
     eth::Eth,
     i2c::I2c,
     interrupt::Plic,
+    spisdcard::SpiSdCard,
     uart::Uart,
 };
 
@@ -19,8 +20,11 @@ pub mod eth;
 pub mod i2c;
 pub mod interrupt;
 pub mod log;
+pub mod spisdcard;
 pub mod timer;
 pub mod uart;
+
+pub const CLOCK_FREQUENCY: u64 = 300000000;
 
 #[global_allocator]
 static HEAP: LlffHeap = LlffHeap::empty();
@@ -44,6 +48,7 @@ pub struct Platform {
     pub virtio_devices: [VirtioDevice; 8],
     pub drp_gty: [GtyDrp; 8],
     pub drp_pcie: PcieDrp,
+    pub spisdcard: SpiSdCard,
 }
 
 impl Platform {
@@ -73,6 +78,7 @@ impl Platform {
         let virtio_devices = core::array::from_fn(VirtioDevice::new);
         let drp_gty = core::array::from_fn(GtyDrp::new);
         let drp_pcie = PcieDrp::new();
+        let spisdcard = SpiSdCard::new(peripherals.spisdcard);
 
         // Enable interrupts
         unsafe { riscv::interrupt::enable() };
@@ -91,6 +97,7 @@ impl Platform {
             virtio_devices,
             drp_gty,
             drp_pcie,
+            spisdcard,
         }
     }
 }

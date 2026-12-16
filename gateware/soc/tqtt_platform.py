@@ -36,9 +36,22 @@ _io = [
     (
         "sdcard",
         0,
-        Subsignal("data", Pins("AF13 AE13 AF15 AF14")),
-        Subsignal("cmd", Pins("AD15")),
+        Subsignal("data", Pins("AF13 AE13 AF15 AF14"), Misc("PULLUP True")),
+        Subsignal("cmd", Pins("AD15"), Misc("PULLUP True")),
         Subsignal("clk", Pins("AE15")),
+        Misc("SLEW=FAST"),
+        IOStandard("LVCMOS33"),
+    ),
+
+    # SD Card
+    (
+        "spisdcard",
+        0,
+        Subsignal("clk",  Pins("AE15")),
+        Subsignal("mosi", Pins("AD15"), Misc("PULLUP True")),
+        Subsignal("cs_n", Pins("AF14"), Misc("PULLUP True")),
+        Subsignal("miso", Pins("AF13"), Misc("PULLUP True")),
+        Misc("SLEW=FAST"),
         IOStandard("LVCMOS33"),
     ),
     # Buzzer

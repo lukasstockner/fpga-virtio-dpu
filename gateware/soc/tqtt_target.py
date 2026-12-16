@@ -130,6 +130,8 @@ class BaseSoC(SoCCore):
             phy = LiteSPIXilinxUSPHY(module, default_divisor=divisor)
             self.add_spi_flash(mode="4x", module=module, phy=phy, clk_freq=spi_freq, with_master=True)
 
+        self.add_spi_sdcard()
+
         self.add_dpu("dpu0", gateware_path / "dpu", platform, platform.request("qsfp"), platform.request("clk156p25"), platform.request("pcie_x4"), platform.request("qsfp_i2c"))
 
 # Build --------------------------------------------------------------------------------------------
