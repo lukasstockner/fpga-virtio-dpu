@@ -21,7 +21,7 @@ case class DummyDevice(s: Settings) extends Component {
     val write_cmd = master Stream(Fragment(MessageWriteCmd(s)))
 
     // Channel to resolve queue numbers to message info
-    val message_req = master Flow(UInt(s.queueBits))
+    val message_req = master Stream(UInt(s.queueBits))
     val message_rsp = slave Stream(MessageInfo(s))
   }
 
@@ -40,17 +40,25 @@ case class DummyDevice(s: Settings) extends Component {
         when (io.queue_ready.orR) {
           val next = OHToUInt(OHMasking.first(io.queue_ready))
           queue := next
-          io.message_req.push(next)
-          io.message_rsp.ready := True
-          when(io.message_rsp.fire) {
-            info := io.message_rsp.payload
-            when (io.message_rsp.payload.readLen > 0 && io.message_rsp.payload.writeLen > 0) {
-              goto(startRead)
-            } elsewhen (io.message_rsp.payload.writeLen > 0) {
-              goto(write)
-            } otherwise {
-              goto(complete)
-            }
+          io.message_req.valid := True
+          io.message_req.payload := next
+          when (io.message_req.fire) {
+            goto(waitForInfo)
+          }
+        }
+      }
+    }
+    val waitForInfo = new State {
+      whenIsActive {
+        io.message_rsp.ready := True
+        when(io.message_rsp.fire) {
+          info := io.message_rsp.payload
+          when (io.message_rsp.payload.readLen > 0 && io.message_rsp.payload.writeLen > 0) {
+            goto(startRead)
+          } elsewhen (io.message_rsp.payload.writeLen > 0) {
+            goto(write)
+          } otherwise {
+            goto(complete)
           }
         }
       }

@@ -79,7 +79,7 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
     val vio_write_cmd = slave Stream(Fragment(MessageWriteCmd(s)))
 
     // Channel to resolve queue numbers to message info
-    val vio_message_req = slave Flow (UInt(s.queueBits))
+    val vio_message_req = slave Stream (UInt(s.queueBits))
     val vio_message_rsp = master Stream (MessageInfo(s))
 
     val soc_bus = slave(new Wishbone(WishboneConfig(16, 32, 4)))

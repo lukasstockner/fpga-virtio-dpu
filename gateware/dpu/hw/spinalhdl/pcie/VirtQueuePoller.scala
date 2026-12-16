@@ -43,7 +43,8 @@ case class MessageInfo(s: Settings) extends Bundle {
   val readLen = UInt(s.readBufferBits)
   // Total length of all writeable iovecs
   val writeLen = UInt(32 bits)
-  // How many descriptors made up the message
+  // How many descriptors made up the message.
+  // 0 if the queue does not have a valid message.
   val numDesc = UInt(16 bits)
   // Which buffer ID the first descriptor had
   val id = UInt(16 bits)
@@ -59,6 +60,8 @@ case class MessageInfo(s: Settings) extends Bundle {
     req.hasReadSlot := this.hasReadSlot
     req
   }
+
+  def valid: Bool = numDesc =/= 0
 }
 
 case class VirtioQueuePoller(s: Settings) extends Component {
@@ -94,7 +97,7 @@ case class VirtioQueuePoller(s: Settings) extends Component {
     val complete_cmd = slave Flow (UInt(s.queueBits))
 
     // Channel to get the next message on the given queue
-    val message_req = slave Flow(UInt(s.queueBits))
+    val message_req = slave Stream(UInt(s.queueBits))
     val message_rsp = master Stream(MessageInfo(s))
 
     val err = out port UInt(8 bits)
@@ -111,6 +114,8 @@ case class VirtioQueuePoller(s: Settings) extends Component {
   io.writer_iovec_cmd.setIdle()
   io.reader_free_cmd.setIdle()
   io.queue_reset.setBlocked()
+  io.message_req.setBlocked()
+  io.message_rsp.setIdle()
 
   // Tracks whether we need to poll this queue.
   val needsPoll = Reg(Bits(s.numQueues bits)) init B(0)
@@ -172,26 +177,58 @@ case class VirtioQueuePoller(s: Settings) extends Component {
   val queueProcessingMessage = Reg(Bits(s.numQueues bits)) init 0
 
   // Handle info requests
-  val messageInfo = new Area {
-    val active = io.message_req.valid
-    val reqQueue = io.message_req.payload
-    when (active) {
-      slotsPort.cmd.valid := True
-      // Resolve queue numbers to read slots
-      val readySlot = slotReadIdx(reqQueue)
-      slotsPort.cmd.payload := (reqQueue ## readySlot).asUInt
-      queueProcessingMessage(reqQueue) := True
+  val messageInfo = new StateMachine {
+    val queueReg = Reg(UInt(s.queueBits))
+    val queue = CombInit(queueReg)
+    queueReg := queue
+
+    val ramPortInUse = CombInit(False)
+    val req: State = new State with EntryPoint {
+      whenIsActive {
+        io.message_req.ready := True
+        when (io.message_req.fire) {
+          queue := io.message_req.payload
+          when (!queueReady(queue)) {
+            goto(rspNotReady)
+          } otherwise {
+            queueProcessingMessage(queue) := True
+            goto(rspReady)
+          }
+        }
+      }
     }
-    val valid = RegNext(active)
-    val rspQueue = RegNextWhen(reqQueue, active)
-    io.message_rsp.valid := valid && queueReady(rspQueue)
-    io.message_rsp.payload.messageSlot := slotReadIdx(rspQueue)
-    io.message_rsp.payload.hasReadSlot := slotsPort.rsp.hasReadSlot
-    io.message_rsp.payload.readSlot := slotsPort.rsp.readSlot
-    io.message_rsp.payload.readLen := slotsPort.rsp.readLen
-    io.message_rsp.payload.writeLen := slotsPort.rsp.writeLen
-    io.message_rsp.payload.numDesc := slotsPort.rsp.numDesc
-    io.message_rsp.payload.id := slotsPort.rsp.id
+    val rspNotReady = new State {
+      whenIsActive {
+        io.message_rsp.payload.numDesc := 0
+        io.message_rsp.payload.assignDontCareToUnasigned()
+        io.message_rsp.valid := True
+        when (io.message_rsp.fire) {
+          goto(req)
+        }
+      }
+    }
+    val rspReady = new State {
+      whenIsNext {
+        slotsPort.cmd.valid := True
+        // Resolve queue number to read slot
+        val readySlot = slotReadIdx(queue)
+        slotsPort.cmd.payload := (queue ## readySlot).asUInt
+        ramPortInUse := True
+      }
+      whenIsActive {
+        io.message_rsp.valid := True
+        io.message_rsp.payload.messageSlot := slotReadIdx(queue)
+        io.message_rsp.payload.hasReadSlot := slotsPort.rsp.hasReadSlot
+        io.message_rsp.payload.readSlot := slotsPort.rsp.readSlot
+        io.message_rsp.payload.readLen := slotsPort.rsp.readLen
+        io.message_rsp.payload.writeLen := slotsPort.rsp.writeLen
+        io.message_rsp.payload.numDesc := slotsPort.rsp.numDesc
+        io.message_rsp.payload.id := slotsPort.rsp.id
+        when (io.message_rsp.fire) {
+          goto(req)
+        }
+      }
+    }
   }
 
   // Check if queues have a message ready for processing
@@ -202,7 +239,7 @@ case class VirtioQueuePoller(s: Settings) extends Component {
     // Otherwise, slotReadPtr might be advanced while this reads the old slot
     // and then wrongly marks the queue as ready based on it.
     // Also give priority to the info reader, since the read port is shared.
-    val active = needsCheck.orR && !io.complete_cmd.fire && ~messageInfo.active
+    val active = needsCheck.orR && !io.complete_cmd.fire && ~messageInfo.ramPortInUse
 
     val getQueue = OHToUInt(OHMasking.first(needsCheck))
     when (active) {

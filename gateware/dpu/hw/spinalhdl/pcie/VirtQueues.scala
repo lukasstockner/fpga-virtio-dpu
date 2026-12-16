@@ -118,7 +118,7 @@ case class VirtioQueues(s: Settings) extends Component {
     val queue_ready = out Bits(s.numQueues bits)
 
     // Channel to get the next message on the given queue
-    val message_req = slave Flow(UInt(s.queueBits))
+    val message_req = slave Stream(UInt(s.queueBits))
     val message_rsp = master Stream(MessageInfo(s))
 
     // Channel to read message data

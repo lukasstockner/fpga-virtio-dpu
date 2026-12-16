@@ -26,7 +26,7 @@ case class VirtioNetDevice(pcieS: pcie.Settings) extends Component {
     val write_cmd = master Stream(Fragment(MessageWriteCmd(pcieS)))
 
     // Channel to resolve queue numbers to message info
-    val message_req = master Flow(UInt(pcieS.queueBits))
+    val message_req = master Stream(UInt(pcieS.queueBits))
     val message_rsp = slave Stream(MessageInfo(pcieS))
 
     val packets_rx = Vec.fill(3)(slave Stream(Fragment(PacketData())))
@@ -56,7 +56,7 @@ case class VirtioNetDevice(pcieS: pcie.Settings) extends Component {
   rxRsp.setBlocked()
   txRsp.setBlocked()
   val message_multiplexer = ReqRspMultiplex(UInt(pcieS.queueBits), MessageInfo(pcieS), 2)
-  message_multiplexer.io.req.toFlow >-> io.message_req
+  message_multiplexer.io.req >> io.message_req
   message_multiplexer.io.rsp << io.message_rsp
   message_multiplexer.connect(List((rxReq, rxRsp), (txReq, txRsp)))
 
