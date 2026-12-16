@@ -169,10 +169,10 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
       sniffer.io.rq <-/< rq1
       sniffer.io.rc <-/< rc1
 
-      cqBus << cq0
-      ip.io.s_axis_cc.toTLP() << cc0
-      ip.io.s_axis_rq.toTLP() << rq0
-      rcBus << rc0
+      cqBus <-/< cq0
+      ip.io.s_axis_cc.toTLP() <-/< cc0
+      ip.io.s_axis_rq.toTLP() <-/< rq0
+      rcBus <-/< rc0
     }
 
     sniffer.io.dmaBus >> io.dmaBus
@@ -184,10 +184,10 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
     io.status.sniffer_timer := sniffer.io.timer
   } else {
     io.status.sniffer_ring_write := U(0)
-    cqBus << ip.io.m_axis_cq.toTLP()
-    ccBus >> ip.io.s_axis_cc.toTLP()
-    rqBus >> ip.io.s_axis_rq.toTLP()
-    rcBus << ip.io.m_axis_rc.toTLP()
+    cqBus <-/< ip.io.m_axis_cq.toTLP()
+    ccBus >/-> ip.io.s_axis_cc.toTLP()
+    rqBus >/-> ip.io.s_axis_rq.toTLP()
+    rcBus <-/< ip.io.m_axis_rc.toTLP()
   }
 
   // Config space
