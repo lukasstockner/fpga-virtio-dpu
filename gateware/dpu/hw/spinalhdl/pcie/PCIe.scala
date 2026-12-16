@@ -10,6 +10,7 @@ import spinal.lib.bus.amba4.axilite._
 import spinal.lib.bus.amba4.axis._
 import spinal.lib.bus.wishbone._
 import spinal.lib.bus.misc.MaskMapping
+import spinal.lib.bus.misc.InvertMapping
 
 case class PCIeControl() extends Bundle {
   val oprom_enable = Bool()
@@ -208,25 +209,40 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
   }
 
   val wishbone_cc = WishboneCC(io.soc_bus.config, ClockDomain.current, cdPcie)
-  wishbone_cc.io.m << io.soc_bus
-  val wishbone = new ClockingArea(cdPcie) {
-    val wb_bus = new Wishbone(wishbone_cc.c)
-    val bus = new WishboneSlaveFactory(wb_bus.adapt(WishboneConfig(8, 32, 4), true, false))
-    bus.read(address = 0,  bitOffset = 0,  that = U(s.numFunctions, 8 bits))
-    bus.read(address = 0,  bitOffset = 16, that = U(s.numQueues, 16 bits))
-    bus.read(address = 4,  bitOffset = 0,  that = U(s.readBufferLength, 32 bits))
-    bus.read(address = 8,  bitOffset = 0,  that = U(s.messageSlotCount, 16 bits))
-    bus.read(address = 8,  bitOffset = 16, that = U(s.descriptorsPerMessage, 16 bits))
-    bus.read(address = 12, bitOffset = 0,  that = U(s.queueSize, 16 bits))
-    bus.read(address = 12, bitOffset = 16, that = U(s.msiXVectors, 16 bits))
+  val wb_virtio = new Wishbone(io.soc_bus.config)
+  // Config bus should always be available, regardless of PCIe clock
+  val wb_config_bus = new Wishbone(io.soc_bus.config)
+  val wb_config_mapping = MaskMapping(0x4400, 0xff00)
+  WishboneDecoder(
+    io.soc_bus,
+    List(
+      (wb_config_bus, wb_config_mapping),
+      (wishbone_cc.io.m, InvertMapping(wb_config_mapping)),
+    )
+  )
+  val config_bus = new WishboneSlaveFactory(wb_config_bus.adapt(WishboneConfig(8, 32, 4), true, false))
+  config_bus.read(address = 0,  bitOffset = 0,  that = U(s.numFunctions, 8 bits), documentation = "numFunctions")
+  config_bus.read(address = 0,  bitOffset = 16, that = U(s.numQueues, 16 bits), documentation = "numQueues")
+  config_bus.read(address = 4,  bitOffset = 0,  that = U(s.readBufferLength, 32 bits), documentation = "readBufferLength")
+  config_bus.read(address = 8,  bitOffset = 0,  that = U(s.messageSlotCount, 16 bits), documentation = "messageSlotCount")
+  config_bus.read(address = 8,  bitOffset = 16, that = U(s.descriptorsPerMessage, 16 bits), documentation = "descriptorsPerMessage")
+  config_bus.read(address = 12, bitOffset = 0,  that = U(s.queueSize, 16 bits), documentation = "queueSize")
+  config_bus.read(address = 12, bitOffset = 16, that = U(s.msiXVectors, 16 bits), documentation = "msiXVectors")
+  val pcie_vid = config_bus.createReadAndWrite(address = 16, bitOffset = 0, dataType = Bits(16 bits), documentation = "pcieVendorId") init 0x1AF4
+  val pcie_subvid = config_bus.createReadAndWrite(address = 16, bitOffset = 16, dataType = Bits(16 bits), documentation = "pcieSubVendorId") init 0x0000
+  val pcie_did = Vec.tabulate(4)(pf => config_bus.createReadAndWrite(address = 20 + 4*pf, bitOffset = 0, dataType = Bits(16 bits), documentation = s"pcieDeviceId$pf") init 0x1041)
+  val pcie_subdid = Vec.tabulate(4)(pf => config_bus.createReadAndWrite(address = 20 + 4*pf, bitOffset = 16, dataType = Bits(16 bits), documentation = s"pcieSubDeviceId$pf") init 0x0000)
+  val pcie_rev = Vec.tabulate(4)(pf => config_bus.createReadAndWrite(address = 36, bitOffset = 8*pf, dataType = Bits(8 bits), documentation = s"pcieDeviceRev$pf") init 0x01)
+  config_bus.printDataModel()
 
-    ip.io.cfg.vend_id := bus.createReadAndWrite(address = 16, bitOffset = 0, dataType = Bits(16 bits)) init 0x1AF4
-    ip.io.cfg.subsys_vend_id := bus.createReadAndWrite(address = 16, bitOffset = 16, dataType = Bits(16 bits)) init 0x0000
-    for (i <- 0 until 4) {
-      ip.io.cfg.dev_id_pf(i) := bus.createReadAndWrite(address = 20 + 4*i, bitOffset = 0, dataType = Bits(16 bits)) init 0x1041
-      ip.io.cfg.subsys_id_pf(i) := bus.createReadAndWrite(address = 20 + 4*i, bitOffset = 16, dataType = Bits(16 bits)) init 0x0000
-      ip.io.cfg.rev_id_pf(i) := bus.createReadAndWrite(address = 36, bitOffset = 8*i, dataType = Bits(8 bits)) init 0x01
-    }
+  // The other bus connections live in the PCIe clock domain
+  val wishbone = new ClockingArea(cdPcie) {
+    // Technically BufferCC might cause intermediate glitches for changing multi-bit signals, but here that's fine.
+    ip.io.cfg.vend_id := BufferCC.withTag(pcie_vid)
+    ip.io.cfg.subsys_vend_id := BufferCC.withTag(pcie_subvid)
+    ip.io.cfg.dev_id_pf.lazyZip(pcie_did).foreach(_ := BufferCC.withTag(_))
+    ip.io.cfg.subsys_id_pf.lazyZip(pcie_subdid).foreach(_ := BufferCC.withTag(_))
+    ip.io.cfg.rev_id_pf.lazyZip(pcie_rev).foreach(_ := BufferCC.withTag(_))
 
     val wb_drp_gty = Vec.fill(4)(new Wishbone(wishbone_cc.c))
     for (i <- 0 until 4) {
@@ -240,13 +256,10 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
     bridge.io.wishbone << wb_drp_core.adapt(bridge.config, true, true).cc(cdPcie, cdDrpCore)
     ip.io.drp <> bridge.io.drp
 
-    val wb_virtio = new Wishbone(wishbone_cc.c)
-
     WishboneDecoder(
       wishbone_cc.io.s,
       List(
         (wb_drp_core, MaskMapping(0x4000, 0xfc00)),
-        (wb_bus, MaskMapping(0x4400, 0xff00)),
         (wb_virtio, MaskMapping(0x5000, 0xf000)),
         (wb_drp_gty(0), MaskMapping(0x1000, 0xfc00)),
         (wb_drp_gty(1), MaskMapping(0x1400, 0xfc00)),
@@ -254,8 +267,6 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
         (wb_drp_gty(3), MaskMapping(0x1c00, 0xfc00)),
       )
     )
-
-    bus.printDataModel()
   }
 
   // Virtio
@@ -275,7 +286,7 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
     config.io.queue_info_rsp >> queues.io.queue_info_rsp
     config.io.queue_kick >> queues.io.queue_kick
     config.io.queue_reset >> queues.io.queue_reset
-    config.io.soc_bus << wishbone.wb_virtio
+    config.io.soc_bus << wb_virtio
 
     val reset_vf = Counter(252)
     ip.io.cfg.vf_flr_func_num := reset_vf.value + 4
