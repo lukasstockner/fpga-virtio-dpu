@@ -1,6 +1,7 @@
 package spinalhdl.pcie
 
 import spinalhdl.ip._
+import spinalhdl.WishboneUtils._
 
 import spinal.core._
 import spinal.lib._
@@ -75,13 +76,19 @@ case class VirtioConfig(s: Settings) extends Component {
     val func_reset = slave Stream (UInt(s.funcBits))
     val queue_reset = master Stream (UInt(s.queueBits))
 
-    val soc_bus = slave(new Wishbone(WishboneConfig(12, 32, 4)))
+    val soc_bus = slave(new Wishbone(WishboneConfig(16, 32, 4)))
   }
 
   io.queue_kick.setIdle()
   io.queue_reset.setIdle()
 
-  val soc_bus = WishboneSlaveFactory(io.soc_bus)
+  val wb_info_bus = new Wishbone(io.soc_bus.config)
+  val wb_config_bus = new Wishbone(io.soc_bus.config)
+  WishboneDecoder(io.soc_bus, List(
+    (wb_info_bus, MaskMapping(0x5000, 0xf000)),
+    (wb_config_bus, MaskMapping(0x6000, 0xe000)),
+  ))
+  val info_bus = WishboneSlaveFactory(wb_info_bus.adapt(WishboneConfig(12, 32, 4), true, false))
 
   // Contains the device configuration of each function.
   val function_infos = Vec.fill(s.numFunctions)(VirtioFunctionConfig(s))
@@ -110,20 +117,19 @@ case class VirtioConfig(s: Settings) extends Component {
       // VIRTIO_F_RING_PACKED(34)
       info.mandatory_features(1) init B"32'b101"
 
-      soc_bus.readAndWrite(address = 64*idx + 0, that = info.device_features(0))
-      soc_bus.readAndWrite(address = 64*idx + 4, that = info.device_features(1))
-      soc_bus.readAndWrite(address = 64*idx + 8, that = info.mandatory_features(0))
-      soc_bus.readAndWrite(address = 64*idx + 12, that = info.mandatory_features(1))
-      soc_bus.readAndWrite(address = 64*idx + 16, that = info.driver_features(0))
-      soc_bus.readAndWrite(address = 64*idx + 20, that = info.driver_features(1))
-      soc_bus.readAndWrite(address = 64*idx + 24, that = info.num_queues)
-      soc_bus.readAndWrite(address = 64*idx + 24, that = info.queue_offset, bitOffset = 16)
-      soc_bus.readAndWrite(address = 64*idx + 28, that = info.device_status)
-      soc_bus.readAndWrite(address = 64*idx + 28, that = info.config_generation, bitOffset = 8)
-      soc_bus.readAndWrite(address = 64*idx + 28, that = info.config_msix_vector, bitOffset = 16)
+      info_bus.readAndWrite(address = 64*idx + 0, that = info.device_features(0))
+      info_bus.readAndWrite(address = 64*idx + 4, that = info.device_features(1))
+      info_bus.readAndWrite(address = 64*idx + 8, that = info.mandatory_features(0))
+      info_bus.readAndWrite(address = 64*idx + 12, that = info.mandatory_features(1))
+      info_bus.readAndWrite(address = 64*idx + 16, that = info.driver_features(0))
+      info_bus.readAndWrite(address = 64*idx + 20, that = info.driver_features(1))
+      info_bus.readAndWrite(address = 64*idx + 24, that = info.num_queues)
+      info_bus.readAndWrite(address = 64*idx + 24, that = info.queue_offset, bitOffset = 16)
+      info_bus.readAndWrite(address = 64*idx + 28, that = info.device_status)
+      info_bus.readAndWrite(address = 64*idx + 28, that = info.config_generation, bitOffset = 8)
+      info_bus.readAndWrite(address = 64*idx + 28, that = info.config_msix_vector, bitOffset = 16)
     }
   }
-  soc_bus.printDataModel()
 
   // Mark functions for reset when requested, wait until done.
   val waitingForReset = Reg(Bool) init False setWhen(io.func_reset.valid) clearWhen(io.func_reset.ready)
@@ -193,6 +199,15 @@ case class VirtioConfig(s: Settings) extends Component {
     val read = queue_infos.readWriteSync(addr, write, active_bus || active_reset, write_en, write_mask)
   }
 
+  val device_config = Mem(Bits(32 bits), 32 * s.numFunctions)
+  val wb_config_bus_active = wb_config_bus.CYC && wb_config_bus.STB && !wb_config_bus.ACK
+  wb_config_bus.DAT_MISO := device_config.readWriteSync(wb_config_bus.ADR(12 downto 0).resized, wb_config_bus.DAT_MOSI, wb_config_bus_active, wb_config_bus.WE, wb_config_bus.SEL)
+  wb_config_bus.ACK := RegNext(wb_config_bus_active)
+
+  def funcDefaultConfig(i: Int): Array[BigInt] = {
+    Array((BigInt(0xb5b4) << 16) | 0xb3b2, 0x000100b6 | (i << 8), (9216 << 16) | 0x0001, 40000, 0x00000001, 0x0, 0x0)
+  }
+  device_config.initBigInt((0 until s.numFunctions).map(funcDefaultConfig(_).padTo(32, BigInt(0))).flatten)
 
   // Handle the IO bus.
   val bus = new Area {
@@ -297,29 +312,9 @@ case class VirtioConfig(s: Settings) extends Component {
     } elsewhen (isActive && funcValid && cap === 2) {
       // VIRTIO_PCI_CAP_ISR_CFG region.
       // Nothing to do here.
-    } elsewhen (isActive && funcValid && cap === 3) {
+    } elsewhen (isActive && funcValid && cap === 3 && field < 32) {
       // VIRTIO_PCI_CAP_DEVICE_CFG region.
-      val mac = function ## B"40'xb6b5b4b3b2"
-      val status = B"16'b01"  // VIRTIO_NET_S_LINK_UP
-      val max_virtqueue_pairs = U"16'd1"
-      val mtu = U"16'd9216"
-      val speed = U"32'd40000"  // 40GbE
-      val duplex = B"8'x01"  // Full duplex
-      val rss_max_key_size = U"8'd0"
-      val rss_max_indirection_table_length = U"16'd0"
-      val supported_hash_types = B"32'd0"
-      val supported_tunnel_types = B"32'd0"
-
-      io.bus.DAT_MISO := field.mux(
-        default -> B(0),
-        0 -> mac(31 downto 0),
-        1 -> status ## mac(47 downto 32),
-        2 -> mtu ## max_virtqueue_pairs,
-        3 -> speed.asBits,
-        4 -> rss_max_indirection_table_length ## rss_max_key_size ## duplex,
-        5 -> supported_hash_types,
-        6 -> supported_tunnel_types,
-      )
+      io.bus.DAT_MISO := device_config.readSync((function.resize(s.funcBits) ## field(4 downto 0)).asUInt, ConditionalContext.isTrue)
     }
   }
 

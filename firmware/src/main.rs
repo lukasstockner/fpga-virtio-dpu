@@ -83,9 +83,9 @@ async fn cmd_task(
                     }
                 }
                 "virtio info" => {
-                    let config =
-                        critical_section::with(|cs| peripherals.virtio.borrow_ref(cs).get_config());
-                    info!("Virtio config: {config:?}");
+                    let info =
+                        critical_section::with(|cs| peripherals.virtio.borrow_ref(cs).get_info());
+                    info!("Virtio info: {info:?}");
                 }
                 "virtio dump" => {
                     for (i, dev) in peripherals.virtio_devices.iter().enumerate() {

@@ -117,7 +117,7 @@ case class DPU() extends Component {
       case (drp, i) => {
         (drp, MaskMapping(i * 0x400, 0xfc00))
       }
-    }).toList :+ (pcie.io.soc_bus, OrMapping(List(MaskMapping(0x1000, 0xf000), MaskMapping(0x4000, 0xe000))))
+    }).toList :+ (pcie.io.soc_bus, OrMapping(List(MaskMapping(0x1000, 0xf000), MaskMapping(0x4000, 0xc000))))
   WishboneDecoder(
     io.soc_bus,
     mappings

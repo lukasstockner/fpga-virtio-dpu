@@ -10,6 +10,7 @@ import spinal.lib.bus.amba4.axilite._
 import spinal.lib.bus.amba4.axis._
 import spinal.lib.bus.wishbone._
 import spinal.lib.bus.misc.MaskMapping
+import spinal.lib.bus.misc.OrMapping
 import spinal.lib.bus.misc.InvertMapping
 
 case class PCIeControl() extends Bundle {
@@ -260,7 +261,7 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
       wishbone_cc.io.s,
       List(
         (wb_drp_core, MaskMapping(0x4000, 0xfc00)),
-        (wb_virtio, MaskMapping(0x5000, 0xf000)),
+        (wb_virtio, OrMapping(List(MaskMapping(0x5000, 0xf000), MaskMapping(0x6000, 0xe000)))),
         (wb_drp_gty(0), MaskMapping(0x1000, 0xfc00)),
         (wb_drp_gty(1), MaskMapping(0x1400, 0xfc00)),
         (wb_drp_gty(2), MaskMapping(0x1800, 0xfc00)),
