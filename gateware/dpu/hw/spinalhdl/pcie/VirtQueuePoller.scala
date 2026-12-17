@@ -254,7 +254,10 @@ case class VirtioQueuePoller(s: Settings) extends Component {
     val setQueue = RegNextWhen(getQueue, active)
     when (valid) {
       val slot = slotsPort.rsp
-      queueReady(setQueue) := !slot.hasReadSlot || (slot.numReadIovecs === slotCompletedReads(slot.readSlot))
+      val writeOnly = !slot.hasReadSlot
+      val readComplete = slot.numReadIovecs === slotCompletedReads(slot.readSlot)
+      val isBeingReset = (io.queue_reset.valid && io.queue_reset.payload === setQueue)
+      queueReady(setQueue) := (writeOnly || readComplete) && !isBeingReset
     }
   }
 
