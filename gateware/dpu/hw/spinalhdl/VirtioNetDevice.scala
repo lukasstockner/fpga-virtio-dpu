@@ -55,9 +55,7 @@ case class VirtioNetDevice(pcieS: pcie.Settings) extends Component {
   txReq.setIdle()
   rxRsp.setBlocked()
   txRsp.setBlocked()
-  val message_multiplexer = ReqRspMultiplex(UInt(pcieS.queueBits), MessageInfo(pcieS), 2)
-  message_multiplexer.io.req >> io.message_req
-  message_multiplexer.io.rsp << io.message_rsp
+  val message_multiplexer = ReqRspMultiplex(io.message_req, io.message_rsp, 2, StreamPipe.NONE)
   message_multiplexer.connect(List((rxReq, rxRsp), (txReq, txRsp)))
 
   val rx = new StateMachine {

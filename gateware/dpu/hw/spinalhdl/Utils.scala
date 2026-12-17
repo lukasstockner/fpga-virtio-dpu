@@ -6,7 +6,7 @@ import spinal.lib.bus.wishbone._
 
 // Multiplexes a request-response stream pair, so that the response
 // goes to the same upstream pair that sent the request.
-case class ReqRspMultiplex[Q <: Data, R <: Data](reqType: HardType[Q], rspType: HardType[R], count: Int) extends Component {
+case class ReqRspMultiplex[Q <: Data, R <: Data](reqType: HardType[Q], rspType: HardType[R], count: Int, depth: Int = 2) extends Component {
   val io = new Bundle {
     // Joined downstream
     val req = master Stream reqType
@@ -14,41 +14,44 @@ case class ReqRspMultiplex[Q <: Data, R <: Data](reqType: HardType[Q], rspType: 
     // Upstreams
     val reqs = Vec.fill(count)(slave Stream reqType)
     val rsps = Vec.fill(count)(master Stream rspType)
-  }
-  io.req.setIdle()
-
-  // Whether a request is in-flight.
-  val inFlight = Reg(Bool) init False clearWhen(io.rsp.fire) setWhen(io.req.fire)
-  // The source of the current in-flight request.
-  val source = Reg(UInt(BigInt(count - 1).bitLength bits))
-  // Shortcut - we can already send the next request if we're forwarding
-  // the response to the last one in this cycle.
-  val busy = inFlight && !io.rsp.fire
-
-  // Forward requests if not busy.
-  var ready = io.req.ready && !busy
-  for ((req, i) <- io.reqs.zipWithIndex) {
-    req.ready := ready
-    when (req.fire) {
-      source := U(i)
-      io.req.payload := req.payload
-      io.req.valid := True
-    }
-    // Give priority to upstreams at the start of the list.
-    ready = ready && !req.fire
+    // Signal that the response is complete
+    val rsp_done = in port Bool()
   }
 
-  for ((rsp, i) <- io.rsps.zipWithIndex) {
-    rsp.valid := io.rsp.valid && source === U(i)
-    rsp.payload := io.rsp.payload
-  }
-  io.rsp.ready := inFlight && io.rsps(source).ready
+  val arb = StreamArbiterFactory.roundRobin.transactionLock.buildOn(io.reqs)
+  val src = StreamFifo(arb.io.chosen, depth)
+  arb.io.output.continueWhen(src.io.push.ready) >> io.req
+  src.io.push.payload := arb.io.chosen
+  src.io.push.valid := arb.io.output.fire
 
-  def connect(inputs: Seq[(Stream[Q], Stream[R])]) = {
+  val demux = StreamDemux(io.rsp.continueWhen(src.io.pop.valid), src.io.pop.payload, count).lazyZip(io.rsps).foreach(_ >> _)
+  src.io.pop.ready := io.rsp_done
+
+  def connect(inputs: Seq[(Stream[Q], Stream[R])]): ReqRspMultiplex[Q, R] = {
     for (((req, rsp), i) <- inputs.zipWithIndex) {
       io.reqs(i) << req
       io.rsps(i) >> rsp
     }
+    this
+  }
+}
+
+object ReqRspMultiplex {
+  def apply[Q <: Data, R <: Data](req: Stream[Q], rsp: Stream[R], count: Int, pipe: StreamPipe) : ReqRspMultiplex[Q, R] = {
+    val mux = new ReqRspMultiplex(req.payload, rsp.payload, count)
+    val rspPipe = pipe(rsp)
+    pipe(mux.io.req) >> req
+    mux.io.rsp << rspPipe
+    mux.io.rsp_done := rspPipe.fire
+    mux
+  }
+  def fragmentRsp[Q <: Data, R <: Data](req: Stream[Q], rsp: Stream[Fragment[R]], count: Int, pipe: StreamPipe) : ReqRspMultiplex[Q, Fragment[R]] = {
+    val mux = new ReqRspMultiplex(req.payload, rsp.payload, count)
+    val rspPipe = pipe(rsp)
+    pipe(mux.io.req) >> req
+    mux.io.rsp << rspPipe
+    mux.io.rsp_done := rspPipe.lastFire
+    mux
   }
 }
 

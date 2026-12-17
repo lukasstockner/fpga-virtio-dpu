@@ -339,12 +339,21 @@ case class VirtioConfig(s: Settings) extends Component {
         function_infos(func).queue_select := U"16'd0"
         function_reset_pending(func) := True
         queue := function_infos(func).queue_offset
-        goto(resetQueueInfo)
+        goto(resetQueueStream)
+      }
+    }
+    val resetQueueStream = new State {
+      whenIsActive {
+        queue_enable(queue) := False
+        io.queue_reset.payload := queue
+        io.queue_reset.valid := True
+        when (io.queue_reset.fire) {
+          goto(resetQueueInfo)
+        }
       }
     }
     val resetQueueInfo: State = new State {
       whenIsActive {
-        queue_enable(queue) := False
         queue_function(queue) := func
         // Bus access has priority.
         when (!queue_info_port.active_bus) {
@@ -357,15 +366,7 @@ case class VirtioConfig(s: Settings) extends Component {
           queue_info_port.write.desc := U"64'x0"
           queue_info_port.write.device := U"64'x0"
           queue_info_port.write.driver := U"64'x0"
-          goto(resetQueueStream)
-        }
-      }
-    }
-    val resetQueueStream = new State {
-      whenIsActive {
-        io.queue_reset.payload := queue
-        io.queue_reset.valid := True
-        when (io.queue_reset.fire) {
+
           val nextQueue = queue + 1
           when (nextQueue === function_infos(func).queue_offset + function_infos(func).num_queues.resize(s.queueBits)) {
             // We're done.
@@ -374,7 +375,7 @@ case class VirtioConfig(s: Settings) extends Component {
             goto(idle)
           } otherwise {
             queue := nextQueue
-            goto(resetQueueInfo)
+            goto(resetQueueStream)
           }
         }
       }

@@ -171,9 +171,7 @@ case class VirtioQueues(s: Settings) extends Component {
   completer.io.msix_trigger >> io.msix_trigger
 
   // Multiplex queue info requests
-  val queue_info_multiplexer = ReqRspMultiplex(UInt(s.queueBits), VirtioQueueInfo(), 2)
-  queue_info_multiplexer.io.req >> io.queue_info_req
-  queue_info_multiplexer.io.rsp << io.queue_info_rsp
+  val queue_info_multiplexer = ReqRspMultiplex(io.queue_info_req, io.queue_info_rsp, 2, StreamPipe.NONE)
   queue_info_multiplexer.connect(List((poller.io.queue_info_req, poller.io.queue_info_rsp), (completer.io.queue_info_req, completer.io.queue_info_rsp)))
 
   // Multiplex RQ TLPs in priority order.
