@@ -8,7 +8,9 @@ from cocotb.clock import Clock
 from cocotb.queue import Queue
 from fractions import Fraction
 
-from cocotbext.axi import AxiStreamBus, AddressSpace, MemoryRegion, Pool
+from cocotbext.wishbone.driver import Wishbone, WishboneMaster, WBOp
+
+from cocotbext.axi import AxiStreamBus, AddressSpace, MemoryRegion, Pool, AxiLiteBus, AxiLiteSlave
 from cocotbext.pcie.core.caps.common import PciCapId, PciCap
 from cocotbext.pcie.core import RootComplex
 from cocotbext.pcie.core.tlp import Tlp
@@ -383,6 +385,9 @@ async def setupPCIe(dut):
     await FallingEdge(ip.user_reset)
     await Timer(100, 'ns')
 
+    return (rc, usp)
+
+async def enumPCIe(rc, usp):
     await rc.enumerate()
 
     devs = []
@@ -417,7 +422,7 @@ class VirtioDevice:
 
         # RESET -> ACKNOWLEDGE -> DRIVER
         await common.write1(20, 0x00)
-        for _ in range(400):
+        for _ in range(1000):
             if await common.read1(20) == 0x00:
                 break
             await Timer(100, 'ns')
@@ -929,10 +934,73 @@ class VirtioNet(VirtioDevice):
     def getInOut(self):
         return (self.queues[0].bytes_in, self.queues[1].bytes_out)
 
+class VirtioBlk(VirtioDevice):
+    def __init__(self, dev: PciDevice, vecs: list[MsiVector]):
+        super().__init__(dev, vecs, logging.getLogger(f"virtio-blk"))
+        self.log.setLevel(logging.INFO)
+
+    async def run(self, pool: Pool):
+        await self.initialize(pool, ['blk'])
+
+        async def pop():
+            rand = random.Random(1234)
+            while True:
+                (iovecs, length, write) = await self.queues[0].completion_queue.get()
+                assert write
+                dataLen = iovecs[1][1].size
+                assert length == dataLen + 1
+                assert len(iovecs) == 3
+                data = await iovecs[1][1].read(0, dataLen)
+                status = await iovecs[2][1].read_word(0, ws=1)
+                assert status == 0
+                expected = rand.randbytes(dataLen)
+                assert data == expected
+                self.log.info("Blk msg complete")
+        cocotb.start_soon(pop())
+
+        while True:
+            header = pool.alloc_region(16)
+            sectors = random.randint(1, 16)
+            dataLen = sectors * 512
+            data = pool.alloc_region(dataLen)
+            status = pool.alloc_region(1)
+
+            await header.write(0, int(0).to_bytes(4, 'little'))
+            await header.write(8, int(1).to_bytes(8, 'little'))
+
+            iovecs = [(0, False, header), (1, True, data), (2, True, status)]
+            await self.queues[0].make_available(iovecs)
+            await self.queues[0].do_notify()
+
+async def driveDmaDev(socBus, buffer):
+    await socBus.send_cycle([WBOp(0x8007, buffer.get_absolute_address(0), sel=15)])
+    rand = random.Random(1234)
+    while True:
+        queue = (await socBus.send_cycle([WBOp(0x8000, None, sel=15)]))[0].datrd.to_unsigned()
+        if queue == 0xffffffff:
+            await Timer(1, 'us')
+            continue
+        assert queue == 6
+        readLen = await buffer.read_word(2)
+        writeLen = await buffer.read_dword(4)
+        assert readLen >= 16
+        assert writeLen >= 1
+        inLen = readLen - 16
+        outLen = writeLen - 1
+        type = await buffer.read_dword(12)
+        sector = await buffer.read_qword(20)
+        assert type == 0
+        assert outLen % 512 == 0
+        await buffer.write(12, rand.randbytes(outLen))
+        await buffer.write_word(12 + outLen, 0, ws=1)
+        await buffer.write_dword(4, writeLen)
+        await buffer.write_word(9, 3, ws=1)
+        await socBus.send_cycle([WBOp(0x8000, queue, sel=15)])
+
 @cocotb.test()
 async def test(dut):
-    Clock(dut.clk, 1.5, 'ns').start()
-    Clock(dut.io_lane_clk, 2, 'ns').start()
+    Clock(dut.clk, 3, 'ns').start()
+    Clock(dut.io_lane_clk, 10, 'ns').start()
 
     # Reset
     await FallingEdge(dut.clk)
@@ -947,10 +1015,34 @@ async def test(dut):
     dut.io_control_pcie_sniffer_ring_end.value = 0x200000
     dut.io_control_pcie_sniffer_ring_read.value = 0x1fffe0
 
+    # import debugpy
+    # listen_host, listen_port = debugpy.listen(("localhost", 5679))
+    # debugpy.wait_for_client()
+    # breakpoint()
+
+    socMem = AddressSpace(2**20)
+    socPool = socMem.create_pool(0x1000)
+    axi = AxiLiteSlave(AxiLiteBus.from_prefix(dut, "dma_bus"), dut.clk, dut.reset, socMem)
+    axi.read_if.log.setLevel(logging.WARN)
+    axi.write_if.log.setLevel(logging.WARN)
+
+    wbMap = {'cyc': 'CYC', 'stb': 'STB', 'we': 'WE', 'adr': 'ADR', 'datwr': 'DAT_MOSI', 'datrd': 'DAT_MISO', 'ack': 'ACK'}
+    setattr(Wishbone, "_optional_signals", {'sel': 'SEL'})
+    socBus = WishboneMaster(dut, "io_soc_bus", dut.clk, width=32, signals_dict=wbMap)
+
     await setupNIC(dut)
 
-    (devs, pool, vecs) = await setupPCIe(dut)
+    (rc, usp) = await setupPCIe(dut)
+
+    await socBus.send_cycle([WBOp(0x5036, int(1), sel=3)])
+
+    (devs, pool, vecs) = await enumPCIe(rc, usp)
     log.info("PCIe device enumeration done")
+
+    blk = VirtioBlk(devs[3], vecs[3])
+    cocotb.start_soon(blk.run(pool))
+    dmaBuffer = socPool.alloc_region(2**17)
+    cocotb.start_soon(driveDmaDev(socBus, dmaBuffer))
 
     for reset in range(4):
         await resetNIC(dut, logging.getLogger("nic"))

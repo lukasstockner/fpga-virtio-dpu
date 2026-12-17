@@ -8,7 +8,6 @@ module pcie #
     parameter CC_USER_WIDTH = 33
 )
 (
-    input                       free_run_clock,
     output                      user_clk,
     output                      user_reset,
     output                      user_lnk_up,
@@ -134,7 +133,35 @@ module pcie #
     output [3:0]                pci_exp_txp,
     input  [3:0]                pci_exp_rxn,
     input  [3:0]                pci_exp_rxp,
-    output                      phy_rdy_out
+    output                      phy_rdy_out,
+    output                      ext_ch_gt_drpclk,
+    input  [39 : 0]             ext_ch_gt_drpaddr,
+    input  [3 : 0]              ext_ch_gt_drpen,
+    input  [63 : 0]             ext_ch_gt_drpdi,
+    input  [3 : 0]              ext_ch_gt_drpwe,
+    output [63 : 0]             ext_ch_gt_drpdo,
+    output [3 : 0]              ext_ch_gt_drprdy,
+    output                      drp_rdy,
+    output [15 : 0]             drp_do,
+    input                       drp_clk,
+    input                       drp_en,
+    input                       drp_we,
+    input  [9 : 0]              drp_addr,
+    input  [15 : 0]             drp_di,
+    input  [15 : 0]             cfg_subsys_vend_id,
+    input  [15 : 0]             cfg_dev_id_pf0,
+    input  [15 : 0]             cfg_dev_id_pf1,
+    input  [15 : 0]             cfg_dev_id_pf2,
+    input  [15 : 0]             cfg_dev_id_pf3,
+    input  [15 : 0]             cfg_vend_id,
+    input  [7 : 0]              cfg_rev_id_pf0,
+    input  [7 : 0]              cfg_rev_id_pf1,
+    input  [7 : 0]              cfg_rev_id_pf2,
+    input  [7 : 0]              cfg_rev_id_pf3,
+    input  [15 : 0]             cfg_subsys_id_pf0,
+    input  [15 : 0]             cfg_subsys_id_pf1,
+    input  [15 : 0]             cfg_subsys_id_pf2,
+    input  [15 : 0]             cfg_subsys_id_pf3
 );
 
 endmodule
