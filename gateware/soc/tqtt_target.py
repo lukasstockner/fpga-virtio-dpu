@@ -65,6 +65,7 @@ class BaseSoC(SoCCore):
         with_ethernet   = False,
         eth_ip          = "192.168.1.50",
         remote_ip       = None,
+        tftp_port       = None,
         eth_dynamic_ip  = False,
         with_led_chaser = True,
         with_buttons    = True,
@@ -105,6 +106,8 @@ class BaseSoC(SoCCore):
                 pads = platform.request("eth"),
                 clk_freq   = int(self.sys_clk_freq),)
             self.add_ethernet(phy=self.ethphy, dynamic_ip=eth_dynamic_ip, local_ip=eth_ip, remote_ip=remote_ip)
+            if tftp_port:
+                self.add_constant("TFTP_SERVER_PORT", tftp_port)
 
         # Leds -------------------------------------------------------------------------------------
         if with_led_chaser:
@@ -147,6 +150,7 @@ def main():
     parser.add_target_argument("--eth-ip",         default="192.168.1.50",  help="Ethernet IP address.")
     parser.add_target_argument("--eth-dynamic-ip", action="store_true",     help="Enable dynamic Ethernet IP assignment.")
     parser.add_target_argument("--remote-ip",      default="192.168.1.100", help="Remote IP address of TFTP server.")
+    parser.add_target_argument("--tftp-port",      default=69, type=int,    help="Remote port of TFTP server.")
     args = parser.parse_args()
 
     soc = BaseSoC(
@@ -156,6 +160,7 @@ def main():
         eth_dynamic_ip = args.eth_dynamic_ip,
         remote_ip      = args.remote_ip,
         with_spi_flash = args.with_spi_flash,
+        tftp_port      = args.tftp_port,
         **parser.soc_argdict
     )
     builder = Builder(soc, **parser.builder_argdict)

@@ -16,3 +16,5 @@ quit
 EOF
 
 /opt/Xilinx/2025.2/Vivado/bin/vivado -mode tcl -nolog -nojournal -source "$TCL"
+
+./serve-fw.sh

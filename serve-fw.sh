@@ -9,4 +9,4 @@ trap 'rm -r -- "$TFTP"' EXIT
 # Create bin file
 riscv64-elf-objcopy firmware/target/riscv32imac-unknown-none-elf/debug/dpu-fw -O binary "${TFTP}/boot.bin"
 cd "${TFTP}"
-sudo uftpd -o ftp=0 -n .
+uftpd -o ftp=0 -o tftp=1069 -n .

@@ -24,6 +24,8 @@ ARGS=(
     # Peripherals
     --with-ethernet
     --with-spi-flash
+    # Netboot
+    --tftp-port 1069
     # Register map for PAC
     --soc-json "${BUILD}/csr.json"
     --csr-svd "${BUILD}/csr.svd"
