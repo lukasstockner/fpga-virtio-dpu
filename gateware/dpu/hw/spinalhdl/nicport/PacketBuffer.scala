@@ -15,36 +15,39 @@ case class PacketBuffer(inCd: ClockDomain, outCd: ClockDomain) extends Component
     val output = master Stream(Fragment(PacketData()))
   }
 
+  val pushCd = inCd.withBufferedResetFrom(outCd)
+
   // 64KiB => 2048 entries
   val mem = Mem(Bits(256 bits), 2048)
-  val packets = new StreamFifoCC(PacketBufferEntry(11 bits), 1024, inCd, outCd, withPopBufferedReset = true)
+  val packets = new StreamFifoCC(PacketBufferEntry(11 bits), 1024, pushCd, outCd)
 
   val readGray = Bits(11 bits)
 
-  val push = new ClockingArea(inCd) {
+  val push = new ClockingArea(pushCd) {
+    val inReset = inCd(RegNext(False, True))
+
     val freeStart = Reg(UInt(11 bits)) init U(0) // inclusive
     val freeEnd = fromGray(BufferCC.withTag(readGray, B(0))) - U(1)
+    val overflow = freeStart === freeEnd
     val curStart = Reg(UInt(11 bits))
-    val hadOverflow = Reg(Bool)
+
+    val dropPacket = Reg(Bool) clearWhen(io.input.isFirst) setWhen(overflow) setWhen(inReset)
 
     packets.io.push.setIdle()
 
     when (io.input.fire) {
       mem.write(freeStart, io.input.payload.fragment.data, ConditionalContext.isTrue())
 
-      val haveOverflow = freeStart === freeEnd
-      hadOverflow := haveOverflow || hadOverflow
-      when (!haveOverflow) {
+      when (!overflow) {
         freeStart := freeStart + 1
       }
 
       when (io.input.isFirst) {
         curStart := freeStart
-        hadOverflow := False
       }
 
       when (io.input.isLast) {
-        when (haveOverflow || hadOverflow || !packets.io.push.ready || !io.input.payload.fragment.good) {
+        when (dropPacket || overflow || !packets.io.push.ready || !io.input.payload.fragment.good) {
           // Drop packet (buffer overflow, queue is full or packet is bad)
           freeStart := curStart
         } otherwise {
@@ -56,7 +59,7 @@ case class PacketBuffer(inCd: ClockDomain, outCd: ClockDomain) extends Component
     }
   }
 
-  val pop = new ClockingArea(outCd.withBufferedResetFrom(inCd)) {
+  val pop = new ClockingArea(outCd) {
     val output = Stream(Fragment(PacketData()))
 
     packets.io.pop.setBlocked()
