@@ -380,7 +380,7 @@ case class VirtioQueuePoller(s: Settings) extends Component {
             slotReadPtr(queue) := slotReadPtr(queue) + 1
             goto(resetQueueSlot)
           }
-        } elsewhen (poll_arbiter.io.output.valid && io.queue_info_req.ready) {
+        } elsewhen (poll_arbiter.io.output.valid) {
           // TODO: Skip queue info poll if we still have its info stored.
           val index = poll_arbiter.io.chosen
           when (inChain) {
@@ -393,11 +393,13 @@ case class VirtioQueuePoller(s: Settings) extends Component {
           } otherwise {
             pollQueue := index
             io.queue_info_req.payload := index
-            poll_arbiter.io.output.ready := True
+            poll_arbiter.io.output.ready := io.queue_info_req.fire
           }
 
           io.queue_info_req.valid := True
-          goto(queryInfo)
+          when (io.queue_info_req.fire) {
+            goto(queryInfo)
+          }
         }
       }
     }
