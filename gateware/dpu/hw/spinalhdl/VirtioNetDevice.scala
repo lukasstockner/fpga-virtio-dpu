@@ -95,8 +95,13 @@ case class VirtioNetDevice(pcieS: pcie.Settings) extends Component {
 
         rxRsp.ready := sentReq
         when(rxRsp.fire) {
-          info := rxRsp.payload
-          goto(header)
+          when (rxRsp.payload.valid) {
+            info := rxRsp.payload
+            goto(header)
+          } otherwise {
+            pickedQueue := False
+            sentReq := False
+          }
         }
       }
     }
@@ -217,8 +222,13 @@ case class VirtioNetDevice(pcieS: pcie.Settings) extends Component {
 
         txRsp.ready := sentReq
         when(txRsp.fire) {
-          info := txRsp.payload
-          goto(read)
+          when (txRsp.payload.valid) {
+            info := txRsp.payload
+            goto(read)
+          } otherwise {
+            pickedQueue := False
+            sentReq := False
+          }
         }
       }
     }

@@ -53,7 +53,9 @@ case class DummyDevice(s: Settings) extends Component {
         io.message_rsp.ready := True
         when(io.message_rsp.fire) {
           info := io.message_rsp.payload
-          when (io.message_rsp.payload.readLen > 0 && io.message_rsp.payload.writeLen > 0) {
+          when (!io.message_rsp.valid) {
+            goto(init)
+          } elsewhen (io.message_rsp.payload.readLen > 0 && io.message_rsp.payload.writeLen > 0) {
             goto(startRead)
           } elsewhen (io.message_rsp.payload.writeLen > 0) {
             goto(write)
