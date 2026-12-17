@@ -45,6 +45,9 @@ case class DUT() extends Component {
   pcie.io.dmaBus.w.ready := True
   pcie.io.dmaBus.b.payload.assignDontCare()
   pcie.io.dmaBus.b.valid := Reg(Bool) init False setWhen(pcie.io.dmaBus.w.fire) clearWhen(pcie.io.dmaBus.b.fire)
+  pcie.io.dmaBus.ar.ready := True
+  pcie.io.dmaBus.r.payload.assignDontCare()
+  pcie.io.dmaBus.r.valid := False
 
   val rxPacketBuffer = List(PacketBuffer(nicPort.cdTx, pcie.cdPcie), PacketBuffer(nicPort.cdTx, pcie.cdPcie), PacketBuffer(nicPort.cdTx, pcie.cdPcie))
   nicPort.cdTx {

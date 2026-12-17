@@ -16,6 +16,8 @@ pub const FUNCTION_STRIDE: usize = 0x0010;
 pub const DEVICE_CONFIG_OFFSET: usize = 0x6000;
 pub const DEVICE_CONFIG_STRIDE: usize = 0x0020;
 
+pub const DMA_DEVICE_OFFSET: usize = 0x8000;
+
 pub struct MemMap<const N: usize> {
     base: *mut u32,
 }

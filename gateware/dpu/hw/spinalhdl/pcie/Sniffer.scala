@@ -24,7 +24,7 @@ case class PcieSniffer(cdPcie: ClockDomain) extends Component {
     val rq = slave Stream(Fragment(TLP(TLP_RQ_User())))
     val rc = slave Stream(Fragment(TLP(TLP_RC_User())))
 
-    val dmaBus = master(AxiLite4WriteOnly(AxiLite4Config(32, 32)))
+    val dmaBus = master(AxiLite4(32, 32))
 
     val ringStart = in port UInt(32 bits)
     val ringEnd = in port UInt(32 bits)
@@ -99,6 +99,9 @@ case class PcieSniffer(cdPcie: ClockDomain) extends Component {
   io.dmaBus.w.valid := False
 
   io.dmaBus.b.setBlocked()
+
+  io.dmaBus.ar.setIdle()
+  io.dmaBus.r.setBlocked()
 
   new StateMachine {
     // Write one DW at a time when we have data in the FIFO

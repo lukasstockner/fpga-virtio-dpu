@@ -3,6 +3,8 @@ package spinalhdl
 import spinal.core._
 import spinal.lib._
 import spinal.lib.bus.wishbone._
+import spinal.lib.bus.amba4.axilite.AxiLite4Config
+import spinal.lib.bus.amba4.axilite.AxiLite4
 
 // Multiplexes a request-response stream pair, so that the response
 // goes to the same upstream pair that sent the request.
@@ -115,4 +117,55 @@ object WishboneUtils {
       cc.io.s
     }
   }
+}
+
+case class AxiLite4CC(c: AxiLite4Config, mCd: ClockDomain, sCd: ClockDomain) extends Component {
+  val io = new Bundle {
+    val m = slave(AxiLite4(c))
+    val s = master(AxiLite4(c))
+  }
+
+  val aw = StreamFifoCC(io.m.aw, io.s.aw, 4, mCd, sCd)
+  val w = StreamFifoCC(io.m.w, io.s.w, 4, mCd, sCd)
+  val b = StreamFifoCC(io.s.b, io.m.b, 4, sCd, mCd)
+  val ar = StreamFifoCC(io.m.ar, io.s.ar, 4, mCd, sCd)
+  val r = StreamFifoCC(io.s.r, io.m.r, 4, sCd, mCd)
+}
+
+// Note: The current design requires the AW transaction to happen before W,
+// so the masters must not wait for W to go through before starting AW.
+case class AxiLite4Mux(c: AxiLite4Config, num: Int, depth: Int) extends Component {
+  val io = new Bundle {
+    val m = Vec.fill(num)(slave(AxiLite4(c)))
+    val s = master(AxiLite4(c))
+  }
+
+  // AR channel: Arbitrate round-robin, push transaction source into AW FIFO, block until AW FIFO has space
+  val arArb = StreamArbiterFactory.roundRobin.transactionLock.buildOn(io.m.map(_.ar))
+  val arSrc = StreamFifo(arArb.io.chosen, depth)
+  arArb.io.output.continueWhen(arSrc.io.push.ready) >> io.s.ar
+  arSrc.io.push.payload := arArb.io.chosen
+  arSrc.io.push.valid := arArb.io.output.fire
+
+  // R channel: Take from the source of the previous AR transaction, block until AW FIFO has data
+  StreamDemux(io.s.r.continueWhen(arSrc.io.pop.valid), arSrc.io.pop.payload, num).lazyZip(io.m).foreach(_ >> _.r)
+  arSrc.io.pop.ready := io.s.r.fire
+
+  // AW channel: Arbitrate round-robin, push transaction source into FIFO, block until FIFO has space
+  val awArb = StreamArbiterFactory.roundRobin.transactionLock.buildOn(io.m.map(_.aw))
+  val awSrc = StreamFifo(awArb.io.chosen, depth)
+  awArb.io.output.continueWhen(awSrc.io.push.ready) >> io.s.aw
+  awSrc.io.push.payload := awArb.io.chosen
+  awSrc.io.push.valid := awArb.io.output.fire
+
+  // W channel: Take from the source of the previous AW transaction, push that source into W FIFO, block until AW FIFO has data and W FIFO has space
+  val wSrc = StreamFifo(awArb.io.chosen, depth)
+  StreamMux(awSrc.io.pop.payload, io.m.map(_.w)).continueWhen(awSrc.io.pop.valid && wSrc.io.push.ready) >> io.s.w
+  awSrc.io.pop.ready := io.s.w.fire
+  wSrc.io.push.payload := awSrc.io.pop.payload
+  wSrc.io.push.valid := io.s.w.fire
+
+  // B channel: Take from the source of the previous W transaction, block until W FIFO has data
+  StreamDemux(io.s.b.continueWhen(wSrc.io.pop.valid), wSrc.io.pop.payload, num).lazyZip(io.m).foreach(_ >> _.b)
+  wSrc.io.pop.ready := io.s.b.fire
 }

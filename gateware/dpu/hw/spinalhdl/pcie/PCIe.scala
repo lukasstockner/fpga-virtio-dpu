@@ -64,7 +64,7 @@ case class PcieSystem(with_sniffer: Boolean, with_phy: Boolean, s: Settings) ext
 
     val free_clk = in port Bool() // 100Mhz!
 
-    val dmaBus = with_sniffer generate master(AxiLite4WriteOnly(AxiLite4Config(32, 32)))
+    val dmaBus = with_sniffer generate master(AxiLite4(32, 32))
 
     val status = out port PCIeStatus()
     val control = in port PCIeControl()
