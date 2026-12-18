@@ -1,5 +1,7 @@
 #![no_std]
 #![feature(exact_div)]
+#![feature(vec_from_fn)]
+extern crate alloc;
 
 use dpu_pac::Dpu0;
 use embedded_alloc::LlffHeap;
@@ -7,7 +9,7 @@ use embedded_io::Write as _;
 use riscv::interrupt::Interrupt::MachineTimer;
 
 use crate::{
-    dpu::{GtyDrp, PcieDrp, Virtio, VirtioDevice},
+    dpu::{GtyDrp, PcieDrp, Virtio, VirtioDevice, dma_device::DmaDevice},
     eth::Eth,
     i2c::I2c,
     interrupt::Plic,
@@ -46,6 +48,7 @@ pub struct Platform {
     pub reset: Reset,
     pub virtio: Virtio,
     pub virtio_devices: [VirtioDevice; 8],
+    pub virtio_dma: DmaDevice,
     pub drp_gty: [GtyDrp; 8],
     pub drp_pcie: PcieDrp,
     pub spisdcard: SpiSdCard,
@@ -76,6 +79,7 @@ impl Platform {
         let qsfp_i2c = I2c::new(peripherals.dpu0_i2c, 100000);
         let virtio = Virtio::new();
         let virtio_devices = core::array::from_fn(VirtioDevice::new);
+        let virtio_dma = DmaDevice::new(virtio.get_info());
         let drp_gty = core::array::from_fn(GtyDrp::new);
         let drp_pcie = PcieDrp::new();
         let spisdcard = SpiSdCard::new(peripherals.spisdcard);
@@ -95,6 +99,7 @@ impl Platform {
             reset,
             virtio,
             virtio_devices,
+            virtio_dma,
             drp_gty,
             drp_pcie,
             spisdcard,

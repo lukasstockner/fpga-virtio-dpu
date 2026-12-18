@@ -1,4 +1,5 @@
 mod bus;
+pub mod dma_device;
 
 pub struct VirtioDevice {
     func_mem: bus::MemMap<{ bus::FUNCTION_STRIDE }>,
