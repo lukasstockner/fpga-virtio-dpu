@@ -69,7 +69,7 @@ case class DPU() extends Component {
   nicPort.io.commands <> io.commands.nic
   nicPort.io.done <> io.done.nic
 
-  val pcieSettings = Settings(16, 8, 16384, 8, 8, 2048, 4, 8, 16, 8, "virtnet.rom")
+  val pcieSettings = Settings(16, 8, 16384, 4, 8, 2048, 4, 16, 16, 8, "virtnet.rom")
   val pcie = new PcieSystem(true, true, pcieSettings);
   pcie.io.slot_rx <> io.pcie_rx
   pcie.io.slot_tx <> io.pcie_tx
