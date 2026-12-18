@@ -35,7 +35,7 @@ case class VirtioFunctionConfig(s: Settings) extends Bundle {
   val features_valid = (driver_features & mandatory_features) === mandatory_features
 
   // How many queues the function has (read-only for driver).
-  val num_queues = Reg(UInt(16 bits))
+  val num_queues = Reg(UInt(16 bits)) init 2
 
   // The current status of the device.
   val device_status = Reg(Bits(8 bits)) init 0
@@ -47,6 +47,9 @@ case class VirtioFunctionConfig(s: Settings) extends Bundle {
 
   // Which queue is exposed to the driver.
   val queue_select = Reg(UInt(16 bits)) init 0
+
+  // The maximum advertised queue size.
+  val queue_max_size = Reg(UInt(16 bits)) init s.queueSize
 
   // Offset into the global queue list (not exposed to the driver).
   val queue_offset = Reg(UInt(s.queueBits))
@@ -128,6 +131,7 @@ case class VirtioConfig(s: Settings) extends Component {
       info_bus.readAndWrite(address = 64*idx + 28, that = info.device_status)
       info_bus.readAndWrite(address = 64*idx + 28, that = info.config_generation, bitOffset = 8)
       info_bus.readAndWrite(address = 64*idx + 28, that = info.config_msix_vector, bitOffset = 16)
+      info_bus.readAndWrite(address = 64*idx + 32, that = info.queue_max_size)
     }
   }
 
@@ -361,7 +365,7 @@ case class VirtioConfig(s: Settings) extends Component {
           queue_info_port.addr := queue
           queue_info_port.write_en := True
           queue_info_port.write_mask.setAll()
-          queue_info_port.write.size := s.queueSize
+          queue_info_port.write.size := function_infos(func).queue_max_size
           queue_info_port.write.msix_vector := U"16'xFFFF"
           queue_info_port.write.desc := U"64'x0"
           queue_info_port.write.device := U"64'x0"
